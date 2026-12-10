@@ -5,6 +5,7 @@ import MerCore
 struct MainView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject var center = JobCenter.shared
+    @ObservedObject private var installer = EngineInstaller.shared
     @State private var targeted = false
     @State private var counts = (convert: 0, tool: 0)
 
@@ -66,7 +67,7 @@ struct MainView: View {
             HStack(spacing: 10) {
                 stat("\(counts.convert)", Loc.t("conversions"))
                 stat("\(counts.tool)", Loc.t("tools"))
-                stat("\(Engines.catalogue.filter(\.installed).count)/\(Engines.catalogue.count)", Loc.t("engines"))
+                stat("\(installer.installedBinaries.count)/\(Engines.catalogue.count)", Loc.t("engines"))
                 Spacer()
                 Button { AppDelegate.shared.showSettings() } label: { Label(Loc.t("Settings"), systemImage: "gearshape") }
                     .controlSize(.large).glassButton()
@@ -101,7 +102,7 @@ struct MainView: View {
             } else {
                 ScrollView {
                     GlassGroup(spacing: 10) {
-                        VStack(spacing: 10) {
+                        LazyVStack(spacing: 10) {
                             ForEach(center.jobs) { job in
                                 JobRow(job: job)
                                     .padding(.horizontal, 16).padding(.vertical, 12)
@@ -324,27 +325,60 @@ private struct WheelTab: View {
 /// Live check that Mer can see the modifier keys, independent of any drag.
 private struct KeyTester: View {
     @ObservedObject private var s = AppSettings.shared
+    @State private var flags: NSEvent.ModifierFlags = []
+    @State private var localMonitor: Any?
+    @State private var globalMonitor: Any?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-            let flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let held = [("⇧ Shift", NSEvent.ModifierFlags.shift), ("⌘ Command", .command), ("⌃ Control", .control), ("⌥ Option", .option)]
-                .filter { flags.contains($0.1) }.map(\.0)
-            let layer = s.layer(for: flags)
-            HStack(spacing: 12) {
-                Image(systemName: held.isEmpty ? "keyboard" : "keyboard.fill")
-                    .font(.title2).foregroundStyle(held.isEmpty ? Color.secondary : Theme.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(held.isEmpty ? Loc.t("Hold ⇧, ⌘ or ⌃ to check that Mer can see it") : held.joined(separator: " + "))
-                        .font(.body.weight(.medium))
-                    if let layer {
-                        Text(Loc.f("Opens the “%@” wheel", layer.title)).font(.caption).foregroundStyle(Theme.accentDeep)
-                    } else {
-                        Text(Loc.t("No wheel key is held")).font(.caption).foregroundStyle(.secondary)
-                    }
+        let held = [("⇧ Shift", NSEvent.ModifierFlags.shift), ("⌘ Command", .command), ("⌃ Control", .control), ("⌥ Option", .option)]
+            .filter { flags.contains($0.1) }.map(\.0)
+        let layer = s.layer(for: flags)
+        HStack(spacing: 12) {
+            Image(systemName: held.isEmpty ? "keyboard" : "keyboard.fill")
+                .font(.title2).foregroundStyle(held.isEmpty ? Color.secondary : Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(held.isEmpty ? Loc.t("Hold ⇧, ⌘ or ⌃ to check that Mer can see it") : held.joined(separator: " + "))
+                    .font(.body.weight(.medium))
+                if let layer {
+                    Text(Loc.f("Opens the “%@” wheel", layer.title)).font(.caption).foregroundStyle(Theme.accentDeep)
+                } else {
+                    Text(Loc.t("No wheel key is held")).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
             }
+            Spacer()
+        }
+        .onAppear {
+            flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            installMonitors()
+        }
+        .onDisappear {
+            removeMonitors()
+        }
+    }
+
+    private func installMonitors() {
+        removeMonitors()
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            let next = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if self.flags != next { self.flags = next }
+            return event
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
+            let next = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            DispatchQueue.main.async {
+                if self.flags != next { self.flags = next }
+            }
+        }
+    }
+
+    private func removeMonitors() {
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+            self.globalMonitor = nil
         }
     }
 }
@@ -365,17 +399,18 @@ private struct EnginesTab: View {
         ForEach(Engines.catalogue) { e in engineCard(e) }
         HStack {
             Spacer()
-            Button { ActionRegistry.shared.reload(); tick += 1 } label: { Label(Loc.t("Re-scan"), systemImage: "arrow.clockwise") }.glassButton()
+            Button { ActionRegistry.shared.reload(); installer.refreshAvailability(); tick += 1 } label: { Label(Loc.t("Re-scan"), systemImage: "arrow.clockwise") }.glassButton()
         }
         .id(tick)
     }
 
     private func engineCard(_ e: EngineInfo) -> some View {
         let state = installer.state(for: e)
+        let isInstalled = installer.installedBinaries.contains(e.binary)
         return SettingsCard(title: nil) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: e.installed ? "checkmark.circle.fill" : "circle.dashed")
-                    .font(.title3).foregroundStyle(e.installed ? Color.green : Color.secondary)
+                Image(systemName: isInstalled ? "checkmark.circle.fill" : "circle.dashed")
+                    .font(.title3).foregroundStyle(isInstalled ? Color.green : Color.secondary)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(e.name).font(.body.weight(.semibold))
                     Text(e.displayUnlocks).font(.caption).foregroundStyle(.secondary)

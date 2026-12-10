@@ -33,7 +33,7 @@ final class HUDController: ObservableObject {
     func show() {
         hideTask?.cancel()
         if panel == nil { makePanel() }
-        position()
+        position(force: true)
         panel?.orderFrontRegardless()
         scheduleHide()
     }
@@ -51,8 +51,9 @@ final class HUDController: ObservableObject {
         }.store(in: &cancellables)
     }
 
-    private func position() {
-        guard let panel, let host = panel.contentView as? NSHostingView<HUDView> else { return }
+    private func position(force: Bool = false) {
+        guard let panel, force || panel.isVisible,
+              let host = panel.contentView as? NSHostingView<HUDView> else { return }
         let size = host.fittingSize
         guard size.height > 1 else { return }
         let screen = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
