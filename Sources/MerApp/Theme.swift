@@ -3,16 +3,37 @@ import AppKit
 
 /// 海 — airy sea palette: milky white-blue base, sky / seafoam / deep-water haze, one aqua accent.
 enum Theme {
-    static func dynamic(light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> NSColor {
+    static func dynamic(
+        light: UInt32,
+        dark: UInt32,
+        lightHighContrast: UInt32? = nil,
+        darkHighContrast: UInt32? = nil,
+        lightAlpha: CGFloat = 1,
+        darkAlpha: CGFloat = 1
+    ) -> NSColor {
         NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return NSColor(hex: isDark ? dark : light, alpha: isDark ? darkAlpha : lightAlpha)
+            let match = appearance.bestMatch(from: [
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastAqua,
+                .darkAqua,
+                .aqua,
+            ])
+            switch match {
+            case .accessibilityHighContrastDarkAqua:
+                return NSColor(hex: darkHighContrast ?? dark, alpha: darkAlpha)
+            case .accessibilityHighContrastAqua:
+                return NSColor(hex: lightHighContrast ?? light, alpha: lightAlpha)
+            case .darkAqua:
+                return NSColor(hex: dark, alpha: darkAlpha)
+            default:
+                return NSColor(hex: light, alpha: lightAlpha)
+            }
         }
     }
 
-    // accent: shallow-sea aqua
-    static let accentNS = dynamic(light: 0x3CB9CC, dark: 0x7EDCE6)
-    static let accentDeepNS = dynamic(light: 0x14829A, dark: 0x9BE7EE)   // for small text on light backgrounds
+    // accent: ocean teal (WCAG 2.2 AA compliant on light and dark surfaces)
+    static let accentNS = dynamic(light: 0x0E7A8E, dark: 0x7EDCE6, lightHighContrast: 0x085A6B, darkHighContrast: 0x8CE5EE)
+    static let accentDeepNS = dynamic(light: 0x074A5A, dark: 0xA3EBF2, lightHighContrast: 0x043744, darkHighContrast: 0xBDF4F9)   // for small text on light backgrounds
     static let accent = Color(nsColor: accentNS)
     static let accentDeep = Color(nsColor: accentDeepNS)
 
@@ -23,9 +44,15 @@ enum Theme {
     static let deep = Color(nsColor: dynamic(light: 0xBBD3F0, dark: 0x2A3F7A))
     static let base = Color(nsColor: dynamic(light: 0xF4F9FB, dark: 0x0E151C))
 
+    // accessible opaque surface & high-contrast border
+    static let surfaceOpaqueNS = dynamic(light: 0xFFFFFF, dark: 0x16202A)
+    static let borderHighContrastNS = dynamic(light: 0x4E6473, dark: 0x829EB3)
+    static let surfaceOpaque = Color(nsColor: surfaceOpaqueNS)
+    static let borderHighContrast = Color(nsColor: borderHighContrastNS)
+
     // wheel glass tints
     static let discTintNS = dynamic(light: 0xFFFFFF, dark: 0xFFFFFF, lightAlpha: 0.22, darkAlpha: 0.04)
-    static let coreTintNS = dynamic(light: 0x3CB9CC, dark: 0x7EDCE6, lightAlpha: 0.22, darkAlpha: 0.18)
+    static let coreTintNS = dynamic(light: 0x0E7A8E, dark: 0x7EDCE6, lightHighContrast: 0x085A6B, darkHighContrast: 0x8CE5EE, lightAlpha: 0.22, darkAlpha: 0.18)
 }
 
 extension NSColor {
