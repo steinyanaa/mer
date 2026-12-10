@@ -715,6 +715,7 @@ class Suite:
         self._locks = {}
         self._glock = threading.Lock()
         self._helper_bin = None
+        self._zipfix_probe_bin = None
         self._engines = None
         self._info_cache = {}
 
@@ -760,6 +761,95 @@ class Suite:
         if rc != 0:
             raise Fail(f"helper {args[0]} failed: {shorten(e)}")
         return json.loads(o) if json_out else o
+
+    def zipfix_probe_bin(self):
+        with self._lock("zipfix-probe-build"):
+            if self._zipfix_probe_bin:
+                return self._zipfix_probe_bin
+            src_path = ROOT / "Sources/MerCore/SubtitleArchiveEngines.swift"
+            src = src_path.read_text(encoding="utf-8")
+            marker = "enum ZipFix {"
+            idx = src.find(marker)
+            expect(idx >= 0, f"{marker!r} not found in {src_path}")
+            zipfix_src = src[idx:].strip()
+            probe_src = f"""import Foundation
+import Darwin
+
+{zipfix_src}
+
+enum LegacyZipFix {{
+    static func markUTF8Names(_ url: URL) {{
+        guard var data = try? Data(contentsOf: url), data.count > 22 else {{ return }}
+        func u16(_ o: Int) -> Int {{ Int(data[o]) | Int(data[o + 1]) << 8 }}
+        func u32(_ o: Int) -> Int {{ u16(o) | u16(o + 2) << 16 }}
+        func set(_ o: Int) {{ data[o + 1] |= 0x08 }}
+
+        var eocd = -1
+        var i = data.count - 22
+        while i >= max(0, data.count - 22 - 65_535) {{
+            if u32(i) == 0x0605_4b50 {{ eocd = i; break }}
+            i -= 1
+        }}
+        guard eocd >= 0 else {{ return }}
+        let count = u16(eocd + 10), cdStart = u32(eocd + 16)
+        guard cdStart != 0xFFFF_FFFF else {{ return }}
+
+        var pos = cdStart
+        var changed = false
+        for _ in 0..<count {{
+            guard pos + 46 <= data.count, u32(pos) == 0x0201_4b50 else {{ break }}
+            let nameLen = u16(pos + 28), extraLen = u16(pos + 30), commentLen = u16(pos + 32), local = u32(pos + 42)
+            let name = data[(pos + 46)..<(pos + 46 + nameLen)]
+            if name.contains(where: {{ $0 >= 0x80 }}) {{
+                set(pos + 8)
+                if local + 8 <= data.count, u32(local) == 0x0403_4b50 {{ set(local + 6) }}
+                changed = true
+            }}
+            pos += 46 + nameLen + extraLen + commentLen
+        }}
+        if changed {{ try? data.write(to: url) }}
+    }}
+}}
+
+let args = CommandLine.arguments
+guard args.count == 3 else {{
+    FileHandle.standardError.write(Data("usage: zipfixprobe <inplace|legacy> <zip>\\n".utf8))
+    exit(2)
+}}
+let mode = args[1]
+let url = URL(fileURLWithPath: args[2])
+let t0 = DispatchTime.now().uptimeNanoseconds
+switch mode {{
+case "inplace": ZipFix.markUTF8Names(url)
+case "legacy": LegacyZipFix.markUTF8Names(url)
+default:
+    FileHandle.standardError.write(Data("unknown mode: \\(mode)\\n".utf8))
+    exit(2)
+}}
+let elapsed = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000_000.0
+var ru = rusage()
+getrusage(RUSAGE_SELF, &ru)
+let payload: [String: Any] = ["elapsed": elapsed, "peak_rss": Int64(ru.ru_maxrss)]
+let json = try! JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+print(String(decoding: json, as: UTF8.self))
+"""
+            digest = hashlib.sha1(probe_src.encode()).hexdigest()[:12]
+            d = self.helpers / f"zipfix-{digest}"
+            binary = d / "zipfixprobe"
+            if not binary.exists():
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "main.swift").write_text(probe_src, encoding="utf-8")
+                rc, o, e = sh(["swiftc", "-O", "-suppress-warnings", "-o", binary, d / "main.swift"], cwd=d, timeout=300)
+                if rc != 0:
+                    raise Fail("swiftc could not compile the ZipFix probe:\n" + e[-1500:])
+            self._zipfix_probe_bin = binary
+            return binary
+
+    def zipfix_probe(self, mode, path):
+        rc, o, e = sh([self.zipfix_probe_bin(), mode, path], timeout=300)
+        if rc != 0:
+            raise Fail(f"zipfix probe ({mode}) failed: {shorten(e)}")
+        return json.loads(o)
 
     def info(self, path):
         key = str(path)
@@ -1013,6 +1103,55 @@ def zip_names(z):
                 pass
         out.append(unicodedata.normalize("NFC", n))
     return out
+
+
+def zip_header_flags(path):
+    """Return list of (filename, cd_flags, local_flags) for every member in a ZIP archive."""
+    out = []
+    with zipfile.ZipFile(path) as z, open(path, "rb") as f:
+        for info in z.infolist():
+            f.seek(info.header_offset)
+            lh = f.read(8)
+            expect(len(lh) == 8 and lh[:4] == b"PK\x03\x04", f"bad local header for {info.filename!r} at {info.header_offset}")
+            (local_flags,) = struct.unpack("<H", lh[6:8])
+            out.append((info.filename, info.flag_bits, local_flags))
+    return out
+
+
+def clear_zip_utf8_flags(path):
+    """Clear general-purpose bit 11 (0x0800) in both local and central directory headers."""
+    data = bytearray(Path(path).read_bytes())
+    eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 65_557))
+    expect(eocd >= 0, f"no EOCD found in {path}")
+    count = struct.unpack_from("<H", data, eocd + 10)[0]
+    cd_start = struct.unpack_from("<I", data, eocd + 16)[0]
+    pos = cd_start
+    for _ in range(count):
+        expect(data[pos:pos + 4] == b"PK\x01\x02", f"bad central header at {pos}")
+        data[pos + 9] &= ~0x08
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", data, pos + 28)
+        local_off = struct.unpack_from("<I", data, pos + 42)[0]
+        if local_off + 8 <= len(data) and data[local_off:local_off + 4] == b"PK\x03\x04":
+            data[local_off + 7] &= ~0x08
+        pos += 46 + name_len + extra_len + comment_len
+    Path(path).write_bytes(data)
+
+
+def make_synthetic_zip64(path, sentinel="cdStart"):
+    """Build a small ZIP with a non-ASCII member (bit 11 unset) and a Zip64 0xFFFFFFFF EOCD sentinel."""
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as z:
+        z.writestr("café.txt", b"zip64 bailout payload\n")
+    clear_zip_utf8_flags(path)
+    data = bytearray(Path(path).read_bytes())
+    eocd = data.rfind(b"PK\x05\x06", max(0, len(data) - 65_557))
+    expect(eocd >= 0, "no EOCD in synthetic zip64")
+    if sentinel == "cdStart":
+        struct.pack_into("<I", data, eocd + 16, 0xFFFF_FFFF)
+    elif sentinel == "cdSize":
+        struct.pack_into("<I", data, eocd + 12, 0xFFFF_FFFF)
+    else:
+        raise ValueError(f"unknown sentinel {sentinel}")
+    Path(path).write_bytes(data)
 
 
 def xml_of(z, name):
@@ -1527,9 +1666,87 @@ def _(t):
 @check("archive.folder>zip flags non-ASCII names as UTF-8 (Windows / other tools read them)")
 def _(t):
     out = t.ok("run", "tool.archive.pack-zip", t.fx("project"))[0]
-    z = zip_of(out)
-    bad = [i.filename for i in z.infolist() if any(ord(c) > 127 for c in i.filename) and not i.flag_bits & 0x800]
-    expect(not bad, f"non-ASCII member names stored without the UTF-8 flag (garbled on Windows/Python): {bad}")
+    zip_of(out)
+    flags = zip_header_flags(out)
+    non_ascii = [(n, cd, lh) for n, cd, lh in flags if any(ord(c) > 127 for c in n)]
+    ascii_only = [(n, cd, lh) for n, cd, lh in flags if all(ord(c) <= 127 for c in n)]
+    expect(non_ascii, f"expected at least one non-ASCII member in {flags}")
+    bad_cd = [n for n, cd, _ in non_ascii if not (cd & 0x800)]
+    bad_lh = [n for n, _, lh in non_ascii if not (lh & 0x800)]
+    expect(not bad_cd, f"non-ASCII member names missing UTF-8 flag in central directory: {bad_cd}")
+    expect(not bad_lh, f"non-ASCII member names missing UTF-8 flag in local file header: {bad_lh}")
+    unexpected = [n for n, cd, lh in ascii_only if (cd & 0x800) or (lh & 0x800)]
+    expect(not unexpected, f"ASCII-only member names unexpectedly flagged as UTF-8: {unexpected}")
+
+
+@check("archive.zip ASCII-only archive is not rewritten")
+def _(t):
+    out = t.ok("run", "tool.archive.pack-zip", t.fx("long.txt"))[0]
+    zip_of(out)
+    flags = zip_header_flags(out)
+    expect(flags and all(not (cd & 0x800) and not (lh & 0x800) for _, cd, lh in flags), f"unexpected UTF-8 flags on ASCII archive: {flags}")
+    past = time.time() - 5.0
+    os.utime(out, (past, past))
+    before_stat = out.stat()
+    before_bytes = out.read_bytes()
+    t.S.zipfix_probe("inplace", out)
+    after_stat = out.stat()
+    expect(after_stat.st_ino == before_stat.st_ino, "ASCII-only archive inode changed (file was replaced)")
+    expect(after_stat.st_mtime_ns == before_stat.st_mtime_ns, "ASCII-only archive mtime changed (file was rewritten)")
+    expect(out.read_bytes() == before_bytes, "ASCII-only archive contents changed")
+
+
+@check("archive.zip Zip64 bailout safety")
+def _(t):
+    for sentinel in ("cdStart", "cdSize"):
+        p = t.dir / f"zip64-{sentinel}.zip"
+        make_synthetic_zip64(p, sentinel=sentinel)
+        past = time.time() - 5.0
+        os.utime(p, (past, past))
+        before_stat = p.stat()
+        before_bytes = p.read_bytes()
+        t.S.zipfix_probe("inplace", p)
+        after_stat = p.stat()
+        expect(after_stat.st_mtime_ns == before_stat.st_mtime_ns, f"Zip64 ({sentinel}) archive mtime changed")
+        expect(p.read_bytes() == before_bytes, f"Zip64 ({sentinel}) archive bytes were modified")
+
+
+@check("archive.zip UTF-8 flag patch benchmark (in-place FileHandle vs full-file rewrite)")
+def _(t):
+    src_zip = t.dir / "bench-src.zip"
+    payload = b"M" * (32 * 1024 * 1024)
+    with zipfile.ZipFile(src_zip, "w", compression=zipfile.ZIP_STORED) as z:
+        z.writestr("payload.bin", payload)
+        z.writestr("café-ünï.txt", b"utf8 member\n")
+    clear_zip_utf8_flags(src_zip)
+
+    legacy_zip = t.dir / "bench-legacy.zip"
+    inplace_zip = t.dir / "bench-inplace.zip"
+    shutil.copyfile(src_zip, legacy_zip)
+    shutil.copyfile(src_zip, inplace_zip)
+
+    legacy = t.S.zipfix_probe("legacy", legacy_zip)
+    inplace = t.S.zipfix_probe("inplace", inplace_zip)
+
+    zip_of(inplace_zip)
+    flags = dict((n, (cd, lh)) for n, cd, lh in zip_header_flags(inplace_zip))
+    expect("café-ünï.txt" in flags and "payload.bin" in flags, f"unexpected members: {list(flags)}")
+    expect((flags["café-ünï.txt"][0] & 0x800) and (flags["café-ünï.txt"][1] & 0x800), f"non-ASCII flags missing: {flags['café-ünï.txt']}")
+    expect(not (flags["payload.bin"][0] & 0x800) and not (flags["payload.bin"][1] & 0x800), f"ASCII flags set: {flags['payload.bin']}")
+
+    def sha256_file(p):
+        h = hashlib.sha256()
+        with open(p, "rb") as f:
+            while chunk := f.read(1024 * 1024):
+                h.update(chunk)
+        return h.hexdigest()
+
+    expect(sha256_file(inplace_zip) == sha256_file(legacy_zip), "in-place patched ZIP differs from legacy full-rewrite ZIP")
+    expect(inplace["peak_rss"] < legacy["peak_rss"],
+           f"in-place peak RSS ({inplace['peak_rss']}) was not lower than legacy ({legacy['peak_rss']})")
+    expect(legacy["peak_rss"] - inplace["peak_rss"] >= 16 * 1024 * 1024,
+           f"expected >=16 MiB RSS savings on 32 MiB ZIP (legacy={legacy['peak_rss']}, inplace={inplace['peak_rss']}, "
+           f"legacy_s={legacy['elapsed']:.4f}, inplace_s={inplace['elapsed']:.4f})")
 
 
 @check("archive.folder>zip>extract round trip (unicode name, binary content)")
