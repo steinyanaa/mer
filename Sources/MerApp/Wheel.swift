@@ -56,6 +56,7 @@ struct SectorShape: Shape {
 }
 
 struct WheelGlassView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var model: WheelGlassModel
     private let d: CGFloat = (WheelView.outerRadius + 6) * 2
 
@@ -82,9 +83,9 @@ struct WheelGlassView: View {
             }
         }
         .frame(width: WheelView.size.width, height: WheelView.size.height)
-        .scaleEffect(model.shown ? 1 : 0.86, anchor: UnitPoint(x: 0.5, y: 1 - WheelView.ringCenter.y / WheelView.size.height))
+        .motionScale(model.shown ? 1 : 0.86, anchor: UnitPoint(x: 0.5, y: 1 - WheelView.ringCenter.y / WheelView.size.height))
         .opacity(model.shown ? 1 : 0)
-        .animation(.spring(response: 0.34, dampingFraction: 0.72), value: model.shown)
+        .motionAnimation(.spring(response: 0.34, dampingFraction: 0.72), value: model.shown)
         .allowsHitTesting(false)
         .environment(\.controlActiveState, .key)      // non-key panels get a flatter, more frosted glass
     }
@@ -99,7 +100,7 @@ struct WheelGlassView: View {
         let shape = SectorShape(index: e.id, count: n, inner: WheelView.innerRadius + 4, outer: WheelView.outerRadius + 4)
         return ZStack {
             VStack(spacing: 3) {
-                Image(systemName: e.symbol).font(.system(size: hovered ? 22 : 20, weight: .medium))
+                Image(systemName: e.symbol).font(.system(size: hovered && !reduceMotion ? 22 : 20, weight: .medium))
                     .symbolRenderingMode(.hierarchical)
                 Text(e.title).font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .lineLimit(2).multilineTextAlignment(.center).frame(width: n >= 9 ? 74 : 92)
@@ -112,7 +113,7 @@ struct WheelGlassView: View {
         .overlay { sheen(shape, hovered: hovered) }
         .overlay { rim(shape, hovered: hovered) }
         .background { shape.fill(Color.black.opacity(hovered ? 0.14 : 0.08)).blur(radius: 10).offset(y: 8) }
-        .animation(.easeOut(duration: 0.16), value: hovered)
+        .motionAnimation(.easeOut(duration: 0.16), value: hovered)
     }
 
     /// Thick-glass reflection: a soft diagonal highlight across the upper half and a faint caustic along the bottom.
@@ -365,9 +366,13 @@ final class WheelController {
         guard isVisible else { return }
         isVisible = false
         model.shown = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, !self.isVisible else { return }
-            self.panel.orderOut(nil)
+        if Motion.prefersReducedMotion {
+            panel.orderOut(nil)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self, !self.isVisible else { return }
+                self.panel.orderOut(nil)
+            }
         }
     }
 

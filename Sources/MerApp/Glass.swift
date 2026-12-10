@@ -140,3 +140,88 @@ class GlassSurfacePanel: NSPanel {
 enum GlassSurface {
     static let shadowPad: CGFloat = 36
 }
+
+// MARK: - Reduce Motion
+
+/// Shared helpers that honor macOS Reduce Motion in both SwiftUI views and AppKit controllers.
+enum Motion {
+    /// AppKit equivalent of `@Environment(\.accessibilityReduceMotion)` for `NSWindow`/`NSPanel` controllers.
+    static var prefersReducedMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    /// Runs `SwiftUI.withAnimation` normally, or applies state changes directly when Reduce Motion is enabled.
+    @discardableResult
+    static func withAnimation<Result>(
+        reduceMotion: Bool,
+        _ animation: Animation? = .default,
+        _ body: () throws -> Result
+    ) rethrows -> Result {
+        if reduceMotion {
+            return try body()
+        } else {
+            return try SwiftUI.withAnimation(animation, body)
+        }
+    }
+}
+
+private struct MotionAnimationModifier<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let animation: Animation?
+    let value: V
+    let reduced: Animation?
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? reduced : animation, value: value)
+    }
+}
+
+private struct MotionScaleModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let scale: CGFloat
+    let anchor: UnitPoint
+
+    func body(content: Content) -> some View {
+        content.scaleEffect(reduceMotion ? 1.0 : scale, anchor: anchor)
+    }
+}
+
+private struct MotionTransitionModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let transition: AnyTransition
+    let reduced: AnyTransition
+
+    func body(content: Content) -> some View {
+        content.transition(reduceMotion ? reduced : transition)
+    }
+}
+
+private struct MotionSymbolReplaceModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+    }
+}
+
+extension View {
+    /// Applies `animation` normally and `reduced` (defaulting to `nil`) when Reduce Motion is enabled.
+    func motionAnimation<V: Equatable>(_ animation: Animation?, value: V, reduced: Animation? = nil) -> some View {
+        modifier(MotionAnimationModifier(animation: animation, value: value, reduced: reduced))
+    }
+
+    /// Applies `scaleEffect` normally and keeps scale at `1.0` when Reduce Motion is enabled.
+    func motionScale(_ s: CGFloat, anchor: UnitPoint = .center) -> some View {
+        modifier(MotionScaleModifier(scale: s, anchor: anchor))
+    }
+
+    /// Applies `transition` normally and `reduced` (defaulting to `.opacity`) when Reduce Motion is enabled.
+    func motionTransition(_ transition: AnyTransition, reduced: AnyTransition = .opacity) -> some View {
+        modifier(MotionTransitionModifier(transition: transition, reduced: reduced))
+    }
+
+    /// Replaces `.contentTransition(.symbolEffect(.replace))` with `.contentTransition(.identity)` under Reduce Motion.
+    func motionSymbolReplace() -> some View {
+        modifier(MotionSymbolReplaceModifier())
+    }
+}
