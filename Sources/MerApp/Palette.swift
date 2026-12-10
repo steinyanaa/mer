@@ -131,8 +131,23 @@ final class PaletteModel: ObservableObject {
     enum Scope: String, CaseIterable { case all = "All", convert = "Convert", tool = "Tools", file = "Actions" }
 
     let files: [URL]
-    @Published var query = ""
-    @Published var scope: Scope = .all
+    let fileIcon: NSImage
+    private let registry: ActionRegistry
+    private let allActions: [MerAction]
+    private let convertActions: [MerAction]
+    private let toolActions: [MerAction]
+
+    @Published var query = "" {
+        didSet {
+            if query != oldValue { updateResults() }
+        }
+    }
+    @Published var scope: Scope = .all {
+        didSet {
+            if scope != oldValue { updateResults() }
+        }
+    }
+    @Published private(set) var results: [PaletteItem] = []
     @Published var selected = 0
     @Published var pending: MerAction?
     @Published var values: [String: String] = [:]
@@ -141,27 +156,37 @@ final class PaletteModel: ObservableObject {
         action.perform(urls)
     }
 
-    init(files: [URL], pending: MerAction?) {
+    init(files: [URL],
+         pending: MerAction?,
+         registry: ActionRegistry = .shared,
+         iconProvider: (String) -> NSImage = { NSWorkspace.shared.icon(forFile: $0) }) {
         self.files = files
+        self.registry = registry
+        self.fileIcon = files.first.map { iconProvider($0.path) } ?? NSImage()
+        let loaded = files.isEmpty ? [] : registry.actions(for: files, kind: nil)
+        self.allActions = loaded
+        self.convertActions = loaded.filter { $0.kind == .convert }
+        self.toolActions = loaded.filter { $0.kind == .tool }
+        updateResults()
         if let pending { begin(pending) }
     }
 
-    var results: [PaletteItem] {
-        guard !files.isEmpty else { return [] }
+    private func updateResults() {
+        guard !files.isEmpty else {
+            results = []
+            return
+        }
         switch scope {
         case .convert:
-            let base = ActionRegistry.shared.actions(for: files, kind: .convert)
-            return ActionRegistry.shared.search(query, in: base).map(PaletteItem.action)
+            results = registry.search(query, in: convertActions).map(PaletteItem.action)
         case .tool:
-            let base = ActionRegistry.shared.actions(for: files, kind: .tool)
-            return ActionRegistry.shared.search(query, in: base).map(PaletteItem.action)
+            results = registry.search(query, in: toolActions).map(PaletteItem.action)
         case .file:
-            return matchingFileActions().map(PaletteItem.file)
+            results = matchingFileActions().map(PaletteItem.file)
         case .all:
-            let base = ActionRegistry.shared.actions(for: files, kind: nil)
-            let actions = ActionRegistry.shared.search(query, in: base).map(PaletteItem.action)
+            let actions = registry.search(query, in: allActions).map(PaletteItem.action)
             let fileActions = matchingFileActions().map(PaletteItem.file)
-            return actions + fileActions
+            results = actions + fileActions
         }
     }
 
@@ -257,7 +282,7 @@ struct PaletteView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: model.files[0].path))
+            Image(nsImage: model.fileIcon)
                 .resizable().frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.files.count == 1 ? model.files[0].lastPathComponent : Loc.f("%d files", model.files.count))

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import Quartz
 
 enum PDFEngine {
-    static let isPDF: @Sendable (URL) -> Bool = { !$0.isDirectory && $0.fullExt == "pdf" }
+    static let isPDF: @Sendable (FileMetadata) -> Bool = { $0.fullExt == "pdf" && !$0.isDirectory }
 
     static func actions() -> [MerAction] {
         var list: [MerAction] = []
