@@ -65,9 +65,70 @@ final class PaletteController {
     }
 }
 
+enum PaletteItem: Identifiable {
+    case action(MerAction)
+    case file(FileAction)
+
+    var id: String {
+        switch self {
+        case .action(let a): return "action.\(a.id)"
+        case .file(let f): return "file.\(f.id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .action(let a): return a.displayTitle
+        case .file(let f): return f.title
+        }
+    }
+
+    var subtitle: String? {
+        switch self {
+        case .action(let a): return a.displaySubtitle
+        case .file: return nil
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .action(let a): return a.symbol ?? a.category.symbol
+        case .file(let f): return f.symbol
+        }
+    }
+
+    var categoryTitle: String {
+        switch self {
+        case .action(let a): return a.category.displayTitle
+        case .file: return Category.file.displayTitle
+        }
+    }
+
+    var kindTitle: String {
+        switch self {
+        case .action(let a): return a.kind == .convert ? Loc.t("Convert") : Loc.t("Tool")
+        case .file: return Loc.t("Action")
+        }
+    }
+
+    var hasParams: Bool {
+        switch self {
+        case .action(let a): return !a.params.isEmpty
+        case .file: return false
+        }
+    }
+
+    var accessibilityLabel: String {
+        if let subtitle, !subtitle.isEmpty {
+            return "\(title), \(subtitle), \(categoryTitle), \(kindTitle)"
+        }
+        return "\(title), \(categoryTitle), \(kindTitle)"
+    }
+}
+
 @MainActor
 final class PaletteModel: ObservableObject {
-    enum Scope: String, CaseIterable { case all = "All", convert = "Convert", tool = "Tools" }
+    enum Scope: String, CaseIterable { case all = "All", convert = "Convert", tool = "Tools", file = "Actions" }
 
     let files: [URL]
     let fileIcon: NSImage
@@ -86,11 +147,14 @@ final class PaletteModel: ObservableObject {
             if scope != oldValue { updateResults() }
         }
     }
-    @Published private(set) var results: [MerAction] = []
+    @Published private(set) var results: [PaletteItem] = []
     @Published var selected = 0
     @Published var pending: MerAction?
     @Published var values: [String: String] = [:]
     var onClose: () -> Void = {}
+    var performFileAction: (FileAction, [URL]) -> Void = { action, urls in
+        action.perform(urls)
+    }
 
     init(files: [URL],
          pending: MerAction?,
@@ -98,23 +162,46 @@ final class PaletteModel: ObservableObject {
          iconProvider: (String) -> NSImage = { NSWorkspace.shared.icon(forFile: $0) }) {
         self.files = files
         self.registry = registry
-        self.fileIcon = iconProvider(files[0].path)
-        let loaded = registry.actions(for: files, kind: nil)
+        self.fileIcon = files.first.map { iconProvider($0.path) } ?? NSImage()
+        let loaded = files.isEmpty ? [] : registry.actions(for: files, kind: nil)
         self.allActions = loaded
         self.convertActions = loaded.filter { $0.kind == .convert }
         self.toolActions = loaded.filter { $0.kind == .tool }
-        self.results = loaded
+        updateResults()
         if let pending { begin(pending) }
     }
 
     private func updateResults() {
-        let base: [MerAction]
-        switch scope {
-        case .all: base = allActions
-        case .convert: base = convertActions
-        case .tool: base = toolActions
+        guard !files.isEmpty else {
+            results = []
+            return
         }
-        results = registry.search(query, in: base)
+        switch scope {
+        case .convert:
+            results = registry.search(query, in: convertActions).map(PaletteItem.action)
+        case .tool:
+            results = registry.search(query, in: toolActions).map(PaletteItem.action)
+        case .file:
+            results = matchingFileActions().map(PaletteItem.file)
+        case .all:
+            let actions = registry.search(query, in: allActions).map(PaletteItem.action)
+            let fileActions = matchingFileActions().map(PaletteItem.file)
+            results = actions + fileActions
+        }
+    }
+
+    private func matchingFileActions() -> [FileAction] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return FileAction.allCases }
+        return FileAction.allCases.filter { fa in
+            fa.title.lowercased().contains(q)
+                || fa.englishTitle.lowercased().contains(q)
+                || fa.rawValue.lowercased().contains(q)
+                || Category.file.title.lowercased().contains(q)
+                || Category.file.displayTitle.lowercased().contains(q)
+                || Loc.t("Actions").lowercased().contains(q)
+                || "actions".contains(q)
+        }
     }
 
     func move(_ delta: Int) {
@@ -129,13 +216,18 @@ final class PaletteModel: ObservableObject {
         selected = 0
     }
 
-    func choose(_ action: MerAction) {
-        if action.params.isEmpty { run(action) } else { begin(action) }
+    func choose(_ item: PaletteItem) {
+        switch item {
+        case .action(let action):
+            if action.params.isEmpty { run(action) } else { begin(action) }
+        case .file(let action):
+            runFileAction(action)
+        }
     }
 
     func chooseSelected() {
         let r = results
-        guard selected < r.count else { return }
+        guard selected >= 0, selected < r.count else { return }
         choose(r[selected])
     }
 
@@ -147,6 +239,13 @@ final class PaletteModel: ObservableObject {
     func run(_ action: MerAction) {
         Runner.run(action, files: files, params: values)
         onClose()
+    }
+
+    func runFileAction(_ action: FileAction) {
+        let urls = files
+        let perform = performFileAction
+        onClose()
+        perform(action, urls)
     }
 }
 
@@ -194,10 +293,11 @@ struct PaletteView: View {
             }
             Spacer()
             if model.pending == nil {
-                Picker("", selection: $model.scope) {
+                Picker(Loc.t("Filter"), selection: $model.scope) {
                     ForEach(PaletteModel.Scope.allCases, id: \.self) { Text(Loc.t($0.rawValue)).tag($0) }
                 }
-                .pickerStyle(.segmented).frame(width: 190).labelsHidden()
+                .pickerStyle(.segmented).frame(width: 260).labelsHidden()
+                .accessibilityLabel(Loc.t("Filter"))
                 .onChange(of: model.scope) { model.selected = 0 }
             }
         }
@@ -228,10 +328,20 @@ struct PaletteView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 3) {
-                            ForEach(Array(results.enumerated()), id: \.element.id) { i, a in
-                                row(a, selected: i == model.selected)
-                                    .id(a.id)
-                                    .onTapGesture { model.choose(a) }
+                            ForEach(Array(results.enumerated()), id: \.element.id) { i, item in
+                                row(item, selected: i == model.selected)
+                                    .id(item.id)
+                                    .onTapGesture {
+                                        model.selected = i
+                                        model.choose(item)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel(item.accessibilityLabel)
+                                    .accessibilityAddTraits(i == model.selected ? [.isButton, .isSelected] : [.isButton])
+                                    .accessibilityAction {
+                                        model.selected = i
+                                        model.choose(item)
+                                    }
                             }
                         }
                         .padding(.horizontal, 12).padding(.vertical, 4)
@@ -263,25 +373,25 @@ struct PaletteView: View {
         }
     }
 
-    private func row(_ a: MerAction, selected: Bool) -> some View {
+    private func row(_ item: PaletteItem, selected: Bool) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: a.symbol ?? a.category.symbol)
+            Image(systemName: item.symbol)
                 .symbolRenderingMode(.hierarchical)
                 .font(.system(size: 16, weight: .medium))
                 .frame(width: 28)
                 .foregroundStyle(selected ? Theme.accentDeep : Theme.accent)
             VStack(alignment: .leading, spacing: 1) {
-                Text(a.displayTitle).font(.body.weight(.medium))
-                if let s = a.displaySubtitle {
+                Text(item.title).font(.body.weight(.medium))
+                if let s = item.subtitle {
                     Text(s).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            if !a.params.isEmpty { Image(systemName: "slider.horizontal.3").font(.caption) }
-            Text(a.category.displayTitle).font(.caption2.weight(.medium))
+            if item.hasParams { Image(systemName: "slider.horizontal.3").font(.caption) }
+            Text(item.categoryTitle).font(.caption2.weight(.medium))
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(selected ? Theme.accent.opacity(0.25) : Color.secondary.opacity(0.12), in: Capsule())
-            Text(a.kind == .convert ? Loc.t("Convert") : Loc.t("Tool")).font(.caption2)
+            Text(item.kindTitle).font(.caption2)
                 .foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
