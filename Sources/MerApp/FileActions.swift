@@ -8,6 +8,18 @@ enum FileAction: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var englishTitle: String {
+        switch self {
+        case .airdrop: return "AirDrop"
+        case .float: return "Float"
+        case .copy: return "Copy"
+        case .move: return "Move…"
+        case .copyPath: return "Copy Path"
+        case .terminal: return "Terminal"
+        case .reveal: return "Reveal"
+        }
+    }
+
     var title: String {
         switch self {
         case .airdrop: return Loc.t("AirDrop")

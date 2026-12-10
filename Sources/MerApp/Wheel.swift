@@ -86,6 +86,7 @@ struct WheelGlassView: View {
         .opacity(model.shown ? 1 : 0)
         .animation(.spring(response: 0.34, dampingFraction: 0.72), value: model.shown)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
         .environment(\.controlActiveState, .key)      // non-key panels get a flatter, more frosted glass
     }
 
@@ -151,7 +152,38 @@ struct WheelGlassView: View {
     }
 }
 
-// MARK: - Drag layer (transparent; hit-testing and drop only)
+// MARK: - Drag & interaction layer (transparent; hit-testing, drop, keyboard, and accessibility)
+
+private final class WheelSectorAccessibilityElement: NSAccessibilityElement {
+    let index: Int
+    private weak var owner: WheelView?
+    private let onPress: @MainActor () -> Bool
+
+    @MainActor
+    init(parent: WheelView, index: Int, title: String, onPress: @escaping @MainActor () -> Bool) {
+        self.index = index
+        self.owner = parent
+        self.onPress = onPress
+        super.init()
+        setAccessibilityParent(parent)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        setAccessibilityTitle(title)
+        setAccessibilityEnabled(true)
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        MainActor.assumeIsolated {
+            owner?.sectorScreenFrame(at: index) ?? .zero
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        MainActor.assumeIsolated {
+            onPress()
+        }
+    }
+}
 
 final class WheelView: NSView {
     static let size = NSSize(width: 440, height: 490)
@@ -173,13 +205,31 @@ final class WheelView: NSView {
                 }
                 return .init(id: i, title: item.title, symbol: symbol)
             }
+            rebuildAccessibilityElements()
         }
     }
     var onSelect: ((WheelItem) -> Void)?
     var onPage: ((WheelItem.Payload) -> Void)?
+    var onCancel: (() -> Void)?
+    var onSwitchLayer: ((WheelLayer) -> Void)?
 
-    private var hover: Int? { didSet { if hover != oldValue { model.hover = hover; scheduleDwell() } } }
+    private(set) var hover: Int? {
+        didSet {
+            guard hover != oldValue else { return }
+            model.hover = hover
+            dwell?.invalidate()
+            for (i, element) in sectorAccessibilityElements.enumerated() {
+                element.setAccessibilityFocused(hover == i)
+            }
+            if let h = hover, h < sectorAccessibilityElements.count {
+                NSAccessibility.post(element: sectorAccessibilityElements[h], notification: .focusedUIElementChanged)
+            } else {
+                NSAccessibility.post(element: self, notification: .focusedUIElementChanged)
+            }
+        }
+    }
     private var dwell: Timer?
+    private var sectorAccessibilityElements: [WheelSectorAccessibilityElement] = []
 
     init(frame: NSRect, model: WheelGlassModel) {
         self.model = model
@@ -188,7 +238,151 @@ final class WheelView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     func debugHover(_ i: Int?) { hover = i }
+
+    func moveHover(by delta: Int) {
+        guard !items.isEmpty else { hover = nil; return }
+        if let current = hover {
+            hover = (current + delta + items.count) % items.count
+        } else {
+            hover = delta >= 0 ? 0 : items.count - 1
+        }
+    }
+
+    @discardableResult
+    func activate(at index: Int) -> Bool {
+        guard index >= 0, index < items.count else { return false }
+        dwell?.invalidate()
+        let item = items[index]
+        switch item.payload {
+        case .more, .back:
+            onPage?(item.payload)
+        case .action, .file:
+            onSelect?(item)
+        }
+        return true
+    }
+
+    @discardableResult
+    func activateHovered() -> Bool {
+        guard let h = hover else { return false }
+        return activate(at: h)
+    }
+
+    // MARK: Keyboard & pointer
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 124, 125: // Right Arrow, Down Arrow
+            moveHover(by: 1)
+        case 123, 126: // Left Arrow, Up Arrow
+            moveHover(by: -1)
+        case 48: // Tab
+            moveHover(by: event.modifierFlags.contains(.shift) ? -1 : 1)
+        case 36, 76, 49: // Return, Numpad Enter, Space
+            _ = activateHovered()
+        case 53: // Escape
+            if let onCancel { onCancel() } else { WheelController.shared.hide() }
+        default:
+            switch event.charactersIgnoringModifiers {
+            case "\u{19}": // BackTab (Shift+Tab)
+                moveHover(by: -1)
+            case "1":
+                onSwitchLayer?(.convert)
+            case "2":
+                onSwitchLayer?(.tool)
+            case "3":
+                onSwitchLayer?(.file)
+            default:
+                super.keyDown(with: event)
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        hover = index(at: pt)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let i = index(at: pt) else { return }
+        hover = i
+        activate(at: i)
+    }
+
+    // MARK: Accessibility
+
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { model.layerTitle }
+    override func accessibilityChildren() -> [Any]? { sectorAccessibilityElements }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard let window else { return super.accessibilityHitTest(point) }
+        let winPt = window.convertPoint(fromScreen: point)
+        let localPt = convert(winPt, from: nil)
+        if let i = index(at: localPt), i < sectorAccessibilityElements.count {
+            return sectorAccessibilityElements[i]
+        }
+        return super.accessibilityHitTest(point)
+    }
+
+    private func rebuildAccessibilityElements() {
+        sectorAccessibilityElements = items.enumerated().map { i, item in
+            WheelSectorAccessibilityElement(
+                parent: self,
+                index: i,
+                title: item.title,
+                onPress: { [weak self] in
+                    guard let self else { return false }
+                    self.hover = i
+                    return self.activate(at: i)
+                }
+            )
+        }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    func sectorLocalFrame(at index: Int) -> NSRect {
+        guard index >= 0, index < items.count else { return .zero }
+        let n = items.count
+        if n == 1 {
+            return NSRect(x: center.x - Self.outerRadius, y: center.y - Self.outerRadius,
+                          width: Self.outerRadius * 2, height: Self.outerRadius * 2)
+        }
+        let step = 2 * Double.pi / Double(n)
+        let a0 = Double(index) * step
+        let a1 = a0 + step
+        let mid = (a0 + a1) / 2
+        let angles = [a0, mid, a1]
+        let radii = [Self.innerRadius, Self.outerRadius]
+        var minX = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+        for angle in angles {
+            let sx = CGFloat(sin(angle)), cy = CGFloat(cos(angle))
+            for radius in radii {
+                let px = center.x + radius * sx
+                let py = center.y + radius * cy
+                minX = min(minX, px)
+                maxX = max(maxX, px)
+                minY = min(minY, py)
+                maxY = max(maxY, py)
+            }
+        }
+        return NSRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+    }
+
+    func sectorScreenFrame(at index: Int) -> NSRect {
+        let local = sectorLocalFrame(at: index)
+        guard let window else { return local }
+        return window.convertToScreen(convert(local, to: nil))
+    }
 
     // MARK: Hit testing
 
@@ -226,7 +420,11 @@ final class WheelView: NSView {
     override func draggingExited(_ sender: NSDraggingInfo?) { hover = nil }
 
     private func track(_ sender: NSDraggingInfo) -> NSDragOperation {
-        hover = index(at: convert(sender.draggingLocation, from: nil))
+        let next = index(at: convert(sender.draggingLocation, from: nil))
+        if next != hover {
+            hover = next
+            scheduleDwell()
+        }
         return hover == nil ? [] : .copy
     }
 
@@ -289,6 +487,8 @@ final class WheelController {
             if case .more = payload { self.page += 1 } else { self.page = max(0, self.page - 1) }
             self.refreshPage()
         }
+        view.onCancel = { [weak self] in self?.hide() }
+        view.onSwitchLayer = { [weak self] newLayer in self?.setLayer(newLayer) }
     }
 
     func show(files: [URL], layer: WheelLayer, at mouse: NSPoint) {
@@ -309,8 +509,11 @@ final class WheelController {
             panel.alphaValue = 1
             panel.orderFrontRegardless()
             panel.makeKey()
+            panel.makeFirstResponder(view)
             isVisible = true
             DispatchQueue.main.async { self.model.shown = true }
+        } else {
+            panel.makeFirstResponder(view)
         }
     }
 
@@ -474,11 +677,12 @@ final class DragWatcher {
     }
 
     private func endTracking() {
+        let wasTracking = tracking
         tracking = false
         currentLayer = nil
         timer?.invalidate(); timer = nil
         // Give performDragOperation a moment to read the hover state before hiding.
-        if WheelController.shared.isVisible {
+        if wasTracking && WheelController.shared.isVisible {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { WheelController.shared.hide() }
         }
     }
