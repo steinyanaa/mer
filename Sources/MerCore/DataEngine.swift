@@ -62,7 +62,20 @@ enum DataEngine {
             throw MerError.failed("JSON must be an array of objects")
         }
         var headers: [String] = []
-        for item in array { for k in item.keys.sorted() where !headers.contains(k) { headers.append(k) } }
+        var seenHeaders: Set<String> = []
+        for item in array {
+            var newKeys: [String] = []
+            for k in item.keys where !seenHeaders.contains(k) {
+                newKeys.append(k)
+            }
+            if !newKeys.isEmpty {
+                newKeys.sort()
+                for k in newKeys {
+                    seenHeaders.insert(k)
+                    headers.append(k)
+                }
+            }
+        }
         let body = array.map { item in headers.map { stringify(item[$0]) } }
         return [headers] + body
     }
