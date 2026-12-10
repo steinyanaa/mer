@@ -122,6 +122,7 @@ final class PaletteModel: ObservableObject {
 }
 
 struct PaletteView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject var model: PaletteModel
     @FocusState private var searchFocused: Bool
@@ -138,11 +139,11 @@ struct PaletteView: View {
         .fontDesign(.rounded)
         .glassCard(shape)
         .padding(14)                                   // room for the glass shadow
-        .scaleEffect(appeared ? 1 : 0.96)
+        .motionScale(appeared ? 1 : 0.96)
         .opacity(appeared ? 1 : 0)
         .onAppear {
             searchFocused = true
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { appeared = true }
+            Motion.withAnimation(reduceMotion: reduceMotion, .spring(response: 0.32, dampingFraction: 0.82)) { appeared = true }
         }
         .onKeyPress(.escape) {
             if model.pending != nil { model.pending = nil } else { model.onClose() }
@@ -209,7 +210,11 @@ struct PaletteView: View {
                     }
                     .scrollContentBackground(.hidden)
                     .onChange(of: model.selected) { _, i in
-                        if i < results.count { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(results[i].id) } }
+                        if i < results.count {
+                            Motion.withAnimation(reduceMotion: reduceMotion, .easeOut(duration: 0.12)) {
+                                proxy.scrollTo(results[i].id)
+                            }
+                        }
                     }
                 }
             }

@@ -3,6 +3,7 @@ import AppKit
 import MerCore
 
 struct MainView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject var center = JobCenter.shared
     @State private var targeted = false
@@ -43,7 +44,7 @@ struct MainView: View {
         VStack(spacing: 12) {
             Image(systemName: targeted ? "arrow.down.circle.fill" : "arrow.down.doc.fill")
                 .font(.system(size: 48)).symbolRenderingMode(.hierarchical).foregroundStyle(Theme.accent)
-                .contentTransition(.symbolEffect(.replace))
+                .motionSymbolReplace()
             Text(targeted ? Loc.t("Release to choose a format") : Loc.t("Drop files here")).font(.title2.weight(.semibold))
             Text(Loc.t("Or hold ⇧ while dragging a file anywhere on your Mac to open the wheel."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -53,8 +54,8 @@ struct MainView: View {
         .padding(24)
         .frame(maxWidth: .infinity, minHeight: 220)
         .glassCard(RoundedRectangle(cornerRadius: 34, style: .continuous), tint: targeted ? Theme.accent.opacity(0.35) : nil, interactive: true)
-        .scaleEffect(targeted ? 1.02 : 1)
-        .animation(.spring(response: 0.32, dampingFraction: 0.75), value: targeted)
+        .motionScale(targeted ? 1.02 : 1)
+        .motionAnimation(.spring(response: 0.32, dampingFraction: 0.75), value: targeted)
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
             AppDelegate.load(providers) { urls in PaletteController.shared.present(files: urls) }
             return true
@@ -89,7 +90,7 @@ struct MainView: View {
                 Text(Loc.t("Recent")).font(.headline)
                 Spacer()
                 if center.jobs.contains(where: \.isFinished) {
-                    Button(Loc.t("Clear")) { withAnimation { center.clearFinished() } }.buttonStyle(.link)
+                    Button(Loc.t("Clear")) { Motion.withAnimation(reduceMotion: reduceMotion) { center.clearFinished() } }.buttonStyle(.link)
                 }
             }
             if center.jobs.isEmpty {
@@ -125,6 +126,7 @@ struct MainView: View {
 // MARK: - Settings
 
 struct SettingsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var settings = AppSettings.shared
     enum Tab: String, CaseIterable, Identifiable {
         case general = "General", wheel = "Wheel", engines = "Engines", recipes = "Recipes"
@@ -177,7 +179,7 @@ struct SettingsView: View {
         GlassGroup(spacing: 6) {
             HStack(spacing: 4) {
                 ForEach(Tab.allCases) { t in
-                    Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { tab = t } } label: {
+                    Button { Motion.withAnimation(reduceMotion: reduceMotion, .spring(response: 0.3, dampingFraction: 0.8)) { tab = t } } label: {
                         Label(Loc.t(t.rawValue), systemImage: t.symbol)
                             .symbolRenderingMode(.hierarchical)
                             .font(.callout.weight(tab == t ? .semibold : .regular))
@@ -185,8 +187,12 @@ struct SettingsView: View {
                             .foregroundStyle(tab == t ? Theme.accentDeep : Color.primary)
                             .background {
                                 if tab == t {
-                                    Color.clear.glassCard(Capsule(), tint: Theme.accent.opacity(0.35), interactive: true)
-                                        .matchedGeometryEffect(id: "tab", in: selection)
+                                    let capsule = Color.clear.glassCard(Capsule(), tint: Theme.accent.opacity(0.35), interactive: true)
+                                    if reduceMotion {
+                                        capsule
+                                    } else {
+                                        capsule.matchedGeometryEffect(id: "tab", in: selection)
+                                    }
                                 }
                             }
                             .contentShape(Capsule())

@@ -92,10 +92,10 @@ struct HUDView: View {
                     JobRow(job: job, compact: true)
                         .padding(.horizontal, 16).padding(.vertical, 12)
                         .glassCard(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                        .motionTransition(.scale(scale: 0.9).combined(with: .opacity))
                 }
             }
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: recent.map(\.id))
+            .motionAnimation(.spring(response: 0.35, dampingFraction: 0.8), value: recent.map(\.id))
         }
         .frame(width: 360, alignment: .trailing)
         .padding(GlassSurface.shadowPad)
@@ -116,7 +116,7 @@ struct JobRow: View {
                 switch job.state {
                 case .queued: Text(Loc.t("Waiting…")).font(.caption).foregroundStyle(.secondary)
                 case .running: ProgressView(value: max(job.progress, 0.02)).progressViewStyle(.linear).tint(Theme.accent)
-                        .animation(.easeOut(duration: 0.2), value: job.progress)
+                        .motionAnimation(.easeOut(duration: 0.2), value: job.progress)
                 case .done:
                     Text(job.outputs.count == 1 ? job.outputs[0].lastPathComponent : Loc.f("%d files", job.outputs.count))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
