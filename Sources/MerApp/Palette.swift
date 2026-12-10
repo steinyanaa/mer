@@ -122,9 +122,14 @@ final class PaletteModel: ObservableObject {
 }
 
 struct PaletteView: View {
+    private enum FocusField: Hashable {
+        case search
+        case param(String)
+    }
+
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject var model: PaletteModel
-    @FocusState private var searchFocused: Bool
+    @FocusState private var focusedField: FocusField?
     @State private var appeared = false
 
     private let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
@@ -141,12 +146,31 @@ struct PaletteView: View {
         .scaleEffect(appeared ? 1 : 0.96)
         .opacity(appeared ? 1 : 0)
         .onAppear {
-            searchFocused = true
+            focusCurrentField()
             withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { appeared = true }
+        }
+        .onChange(of: model.pending?.id) {
+            focusCurrentField()
         }
         .onKeyPress(.escape) {
             if model.pending != nil { model.pending = nil } else { model.onClose() }
             return .handled
+        }
+        .onKeyPress(keys: [.tab]) { press in
+            guard model.pending == nil, press.modifiers.contains(.control) else { return .ignored }
+            model.cycleScope()
+            return .handled
+        }
+    }
+
+    @MainActor
+    private func focusCurrentField() {
+        DispatchQueue.main.async {
+            if let firstParam = model.pending?.params.first {
+                focusedField = .param(firstParam.key)
+            } else {
+                focusedField = .search
+            }
         }
     }
 
@@ -165,7 +189,7 @@ struct PaletteView: View {
             }
             Spacer()
             if model.pending == nil {
-                Picker("", selection: $model.scope) {
+                Picker(Loc.t("Scope"), selection: $model.scope) {
                     ForEach(PaletteModel.Scope.allCases, id: \.self) { Text(Loc.t($0.rawValue)).tag($0) }
                 }
                 .pickerStyle(.segmented).frame(width: 190).labelsHidden()
@@ -182,12 +206,17 @@ struct PaletteView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(Loc.t("Search formats and tools"), text: $model.query)
-                    .textFieldStyle(.plain).font(.title3).focused($searchFocused)
+                    .textFieldStyle(.plain).font(.title3).focused($focusedField, equals: .search)
                     .onSubmit { model.chooseSelected() }
                     .onChange(of: model.query) { model.selected = 0 }
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .glassCard(Capsule())
+            .overlay {
+                if focusedField == .search {
+                    Capsule().stroke(Theme.accentDeep, lineWidth: 2).allowsHitTesting(false)
+                }
+            }
             .padding(.horizontal, 16).padding(.bottom, 6)
 
             let results = model.results
@@ -200,9 +229,11 @@ struct PaletteView: View {
                     ScrollView {
                         LazyVStack(spacing: 3) {
                             ForEach(Array(results.enumerated()), id: \.element.id) { i, a in
-                                row(a, selected: i == model.selected)
-                                    .id(a.id)
-                                    .onTapGesture { model.choose(a) }
+                                Button { model.choose(a) } label: {
+                                    row(a, selected: i == model.selected)
+                                }
+                                .buttonStyle(.plain)
+                                .id(a.id)
                             }
                         }
                         .padding(.horizontal, 12).padding(.vertical, 4)
@@ -214,15 +245,22 @@ struct PaletteView: View {
                 }
             }
             HStack(spacing: 12) {
-                hint("↑↓", Loc.t("navigate")); hint("↩", Loc.t("run")); hint("⇥", Loc.t("switch")); hint("esc", Loc.t("close"))
+                hint("↑↓", Loc.t("navigate")); hint("↩", Loc.t("run")); hint("⌃⇥", Loc.t("switch")); hint("esc", Loc.t("close"))
                 Spacer()
                 Text("\(results.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
         }
+        .background {
+            Group {
+                Button(Loc.t("All")) { model.scope = .all }.keyboardShortcut("1", modifiers: .command)
+                Button(Loc.t("Convert")) { model.scope = .convert }.keyboardShortcut("2", modifiers: .command)
+                Button(Loc.t("Tools")) { model.scope = .tool }.keyboardShortcut("3", modifiers: .command)
+            }
+            .hidden()
+        }
         .onKeyPress(.downArrow) { model.move(1); return .handled }
         .onKeyPress(.upArrow) { model.move(-1); return .handled }
-        .onKeyPress(.tab) { model.cycleScope(); return .handled }
     }
 
     private func hint(_ key: String, _ label: String) -> some View {
@@ -264,6 +302,8 @@ struct PaletteView: View {
             }
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: parameter form
@@ -277,8 +317,14 @@ struct PaletteView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(p.displayLabel).font(.caption).foregroundStyle(.secondary)
                     TextField(p.displayLabel, text: Binding(get: { model.values[p.key] ?? "" }, set: { model.values[p.key] = $0 }))
-                        .textFieldStyle(.plain).padding(.horizontal, 14).padding(.vertical, 9)
+                        .textFieldStyle(.plain).focused($focusedField, equals: .param(p.key))
+                        .padding(.horizontal, 14).padding(.vertical, 9)
                         .glassCard(Capsule())
+                        .overlay {
+                            if focusedField == .param(p.key) {
+                                Capsule().stroke(Theme.accentDeep, lineWidth: 2).allowsHitTesting(false)
+                            }
+                        }
                         .onSubmit { model.run(action) }
                 }
             }

@@ -26,7 +26,7 @@ enum LocZhApp {
         "%d files": "%d 个文件", "Reveal in Finder": "在访达中显示", "Cancel": "取消",
 
         // palette
-        "All": "全部", "Search formats and tools": "搜索格式和工具", "Nothing matches": "没有匹配项", "Tool": "工具",
+        "All": "全部", "Scope": "范围", "Search formats and tools": "搜索格式和工具", "Nothing matches": "没有匹配项", "Tool": "工具",
         "Back": "返回", "Run": "运行", "Dismiss": "关闭", "navigate": "选择", "run": "运行", "switch": "切换", "close": "关闭",
 
         // wheel
