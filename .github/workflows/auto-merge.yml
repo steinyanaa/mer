@@ -1,0 +1,91 @@
+# Automatically enables GitHub Auto-merge (squash) for eligible PRs targeting `main`.
+#
+# Required repository settings (Settings -> General / Branches / Actions):
+# 1. General -> Pull Requests: enable "Allow auto-merge" and "Allow squash merging"
+#    (recommended: also enable "Automatically delete head branches").
+# 2. Branches / Rulesets: protect `main` with required status checks and/or reviews
+#    so PRs wait for verification before GitHub merges them automatically.
+# 3. Actions -> General -> Workflow permissions: allow GitHub Actions to run with
+#    write permissions (or rely on the explicit job-level permissions below).
+
+name: Auto-merge PR
+
+on:
+  pull_request_target:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - ready_for_review
+
+permissions: {}
+
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  enable-auto-merge:
+    name: Enable Auto-merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Security & eligibility guards:
+    # - Skip draft PRs (re-evaluated when marked ready_for_review)
+    # - Restrict to same-repository PRs so untrusted fork PRs are not auto-merged
+    # - Respect an optional `do-not-merge` opt-out label
+    # Note: No `actions/checkout` is performed, so untrusted PR code is never executed.
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.labels.*.name, 'do-not-merge')
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable GitHub Auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          pr_info=$(gh pr view "$PR_NUMBER" --repo "$GH_REPO" --json state,isDraft,autoMergeRequest)
+          state=$(jq -r '.state' <<< "$pr_info")
+          is_draft=$(jq -r '.isDraft' <<< "$pr_info")
+          has_auto_merge=$(jq -r '.autoMergeRequest != null' <<< "$pr_info")
+
+          if [[ "$state" != "OPEN" ]]; then
+            echo "PR #$PR_NUMBER is $state; skipping."
+            exit 0
+          fi
+
+          if [[ "$is_draft" == "true" ]]; then
+            echo "PR #$PR_NUMBER is a draft; skipping."
+            exit 0
+          fi
+
+          if [[ "$has_auto_merge" == "true" ]]; then
+            echo "Auto-merge is already enabled on PR #$PR_NUMBER."
+            exit 0
+          fi
+
+          output=""
+          if output=$(gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --auto --squash 2>&1); then
+            echo "$output"
+            echo "Enabled auto-merge (squash) on PR #$PR_NUMBER."
+            exit 0
+          fi
+
+          # If all branch protection requirements are already satisfied before this
+          # workflow runs, GitHub rejects enablePullRequestAutoMerge with
+          # "Pull request is in clean status". Fall back to merging directly.
+          if grep -qi "clean status" <<< "$output"; then
+            echo "PR #$PR_NUMBER already meets all merge requirements; merging directly."
+            gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --squash
+            exit 0
+          fi
+
+          echo "$output" >&2
+          exit 1
