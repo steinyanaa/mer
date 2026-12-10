@@ -1700,6 +1700,76 @@ conv("ffmpeg.mp4>webm", "video.mp4", "webm", v_magic(bytes.fromhex("1A45DFA3")),
 conv("imagemagick.psd>png", "shapes.psd", "png", v_magic(b"\x89PNG"), v_img(40, 30), v_px(5, 5, (255, 0, 0), tol=40), needs="imagemagick")
 
 
+@check("imagemagick.policy and coder pinning block spoofed MVG/SVG without SSRF")
+def _(t):
+    t.need_engine("imagemagick")
+    import http.server
+
+    hits = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        mvg = t.dir / "spoofed_mvg.png"
+        mvg.write_text(
+            f"push graphic-context\nviewbox 0 0 64 64\n"
+            f"image over 0,0 0,0 'http://127.0.0.1:{port}/mvg'\n"
+            f"pop graphic-context\n",
+            encoding="utf-8",
+        )
+        t.fails("run", "magick.ico", mvg)
+        expect(not (t.dir / "spoofed_mvg.ico").exists(), "spoofed MVG should not produce an ICO")
+
+        svg = t.dir / "spoofed_svg.png"
+        svg.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+            f'<image href="http://127.0.0.1:{port}/svg" width="64" height="64"/></svg>',
+            encoding="utf-8",
+        )
+        t.fails("run", "magick.ico", svg)
+        expect(not (t.dir / "spoofed_svg.ico").exists(), "spoofed SVG should not produce an ICO")
+        expect(not hits, f"ImageMagick made unexpected network requests: {hits}")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@check("imagemagick.special filename characters are staged safely")
+def _(t):
+    t.need_engine("imagemagick")
+    src = t.fx("photo.png")
+    special = t.dir / "-icon[0]:a@b.png"
+    shutil.copy(src, special)
+    out = t.ok("run", "magick.ico", special)[0]
+    v_magic(b"\x00\x00\x01\x00")(t, [out])
+
+
+@check("imagemagick.svg with text still renders under restrictive policy")
+def _(t):
+    t.need_engine("imagemagick")
+    svg = t.dir / "label.svg"
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">'
+        '<rect width="120" height="40" fill="#ffffff"/>'
+        '<text x="10" y="28" font-size="20" fill="#000000">Mer</text></svg>',
+        encoding="utf-8",
+    )
+    out = t.ok("run", "magick.png", svg)[0]
+    v_magic(b"\x89PNG")(t, [out])
+
+
 # ---- negative / robustness -------------------------------------------------------------------------------------
 @check("neg.video without audio -> m4a says 'no audio track'")
 def _(t):
