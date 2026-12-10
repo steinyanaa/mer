@@ -522,6 +522,10 @@ def _(S, p): W(p, NOTES_MD)
 def _(S, p): W(p, make_docx())
 
 
+@fixture("minimal.docx")
+def _(S, p): W(p, make_minimal_docx())
+
+
 @fixture("page.html")
 def _(S, p): W(p, HTML_DOC)
 
@@ -540,6 +544,10 @@ def _(S, p): W(p, "a\tb\tc\n1\ttwo words\t3\n4\t5\t6\n")
 
 @fixture("data.xlsx")
 def _(S, p): W(p, make_xlsx(XLSX_ROWS))
+
+
+@fixture("sheet2.xlsx")
+def _(S, p): W(p, make_xlsx(XLSX_ROWS, sheet_name="sheet2.xml"))
 
 
 @fixture("data.json")
@@ -584,6 +592,10 @@ def _(S, p):
 def _(S, p): W(p, b"PK\x03\x04" + random.Random(9).randbytes(300))
 
 
+@fixture("corrupt.xlsx")
+def _(S, p): W(p, b"PK\x03\x04" + random.Random(11).randbytes(300))
+
+
 @fixture("unknown.xyz")
 def _(S, p): W(p, "nothing converts this\n")
 
@@ -609,7 +621,7 @@ def _col(i):
     return s
 
 
-def make_xlsx(rows):
+def make_xlsx(rows, sheet_name="sheet1.xml"):
     """Hand-written XLSX (shared strings + numeric cells), the way Excel writes it."""
     shared, sheet_rows = [], []
     for r, row in enumerate(rows, 1):
@@ -627,11 +639,11 @@ def make_xlsx(rows):
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", head + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
+        z.writestr("[Content_Types].xml", head + f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/{sheet_name}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
         z.writestr("_rels/.rels", head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
         z.writestr("xl/workbook.xml", head + f'<workbook {ns} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>')
-        z.writestr("xl/_rels/workbook.xml.rels", head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>')
-        z.writestr("xl/worksheets/sheet1.xml", head + f'<worksheet {ns}><sheetData>{"".join(sheet_rows)}</sheetData></worksheet>')
+        z.writestr("xl/_rels/workbook.xml.rels", head + f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/{sheet_name}"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>')
+        z.writestr(f"xl/worksheets/{sheet_name}", head + f'<worksheet {ns}><sheetData>{"".join(sheet_rows)}</sheetData></worksheet>')
         si = "".join(f"<si><t>{v}</t></si>" for v in shared)
         z.writestr("xl/sharedStrings.xml", head + f'<sst {ns} count="{len(shared)}" uniqueCount="{len(shared)}">{si}</sst>')
     return buf.getvalue()
@@ -688,6 +700,30 @@ def make_docx():
         z.writestr("word/styles.xml", styles)
         z.writestr("word/numbering.xml", numbering)
         z.writestr("word/_rels/document.xml.rels", rels)
+    return buf.getvalue()
+
+
+def make_minimal_docx():
+    """A minimal .docx missing optional parts (styles.xml, numbering.xml, document.xml.rels)."""
+    W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    body = (
+        '<w:p><w:r><w:t xml:space="preserve">Minimal DOCX with </w:t></w:r>'
+        '<w:r><w:rPr><w:b/></w:rPr><w:t>bold text</w:t></w:r><w:r><w:t>.</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>Second paragraph without optional parts.</w:t></w:r></w:p>'
+    )
+    doc = head + f'<w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>'
+    ct = head + (
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", ct)
+        z.writestr("_rels/.rels", head + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        z.writestr("word/document.xml", doc)
     return buf.getvalue()
 
 
@@ -780,10 +816,10 @@ class Suite:
                 self._engines = found
         return self._engines
 
-    def run_mer(self, args, cwd=None, timeout=300):
+    def run_mer(self, args, cwd=None, timeout=300, env=None):
         t0 = time.time()
         try:
-            p = subprocess.run([self.mer_bin, *map(str, args)], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run([self.mer_bin, *map(str, args)], cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
             return R(p.returncode, p.stdout, p.stderr, time.time() - t0, ["mer", *map(lambda a: Path(a).name if str(a).startswith("/") else str(a), args)])
         except subprocess.TimeoutExpired:
             return R(124, "", f"TIMEOUT after {timeout}s", time.time() - t0, ["mer", *map(str, args)])
@@ -808,8 +844,8 @@ class T:
             shutil.copy(src, dst)
         return dst
 
-    def mer(self, *args, timeout=300):
-        return self.S.run_mer(args, cwd=self.dir, timeout=timeout)
+    def mer(self, *args, timeout=300, env=None):
+        return self.S.run_mer(args, cwd=self.dir, timeout=timeout, env=env)
 
     def ok(self, *args, timeout=300):
         r = self.mer(*args, timeout=timeout)
@@ -822,8 +858,8 @@ class T:
             expect(self.dir in o.parents or o.parent == self.dir, f"output not next to the input / in work dir: {o}")
         return r.outs
 
-    def fails(self, *args, has=(), timeout=300):
-        r = self.mer(*args, timeout=timeout)
+    def fails(self, *args, has=(), timeout=300, env=None):
+        r = self.mer(*args, timeout=timeout, env=env)
         expect(r.rc == 1, f"expected a clean failure (exit 1): {r}")
         low = r.err.lower()
         expect(low.strip(), f"failed without any message: {r}")
@@ -1411,6 +1447,13 @@ def _(t):
     expect(re.search(r"^1\. Step one$", s, re.M) and re.search(r"^2\. Step two$", s, re.M), f"decimal list not rendered as '1. 2.':\n{s}")
 
 
+@check("doc.docx>md with missing optional XML parts")
+def _(t):
+    s = t.ok("convert", t.fx("minimal.docx"), "--to", "md")[0].read_text()
+    for needle in ("Minimal DOCX with **bold text**.", "Second paragraph without optional parts."):
+        expect(needle in s, f"markdown lacks {needle!r}; got:\n{s}")
+
+
 @check("doc.md>docx>md round trip keeps h1/h2, lists, link, bold")
 def _(t):
     d = t.ok("convert", t.fx("notes.md"), "--to", "docx")[0]
@@ -1458,6 +1501,8 @@ conv("data.xlsx>json (Excel-style file)", "data.xlsx", "json", lambda t, o: expe
     json.loads(o[0].read_text()) == [{"id": "1", "name": "Ann", "score": "9.5"}, {"id": "2", "name": "Bob", "score": "7"}, {"id": "3", "name": "Zoë", "score": "10"}],
     f"json differs: {shorten(o[0].read_text())}"))
 conv("data.xlsx>csv", "data.xlsx", "csv", lambda t, o: same_table(list(pycsv.reader(io.StringIO(o[0].read_text()))), XLSX_ROWS))
+conv("data.xlsx>csv when first sheet is not sheet1.xml", "sheet2.xlsx", "csv",
+     lambda t, o: same_table(list(pycsv.reader(io.StringIO(o[0].read_text()))), XLSX_ROWS))
 conv("data.json>csv (union of keys)", "data.json", "csv", lambda t, o: (
     lambda rows: expect(rows[0] == ["extra", "id", "name", "tags"] or sorted(rows[0]) == ["extra", "id", "name", "tags"], f"header {rows[0]}")
     or expect(len(rows) == 3 and "Ann" in rows[1] and "Bob" in rows[2], f"rows {rows}"))(list(pycsv.reader(io.StringIO(o[0].read_text())))))
@@ -1736,6 +1781,17 @@ def _(t):
     f = t.fx("corrupt.zip")
     t.fails("run", "tool.archive.extract", f)
     expect(not (t.dir / "corrupt").exists(), "half-extracted folder left behind")
+
+
+@check("neg.corrupt xlsx -> readable error, no leftover temp dir")
+def _(t):
+    f = t.fx("corrupt.xlsx")
+    tmp_probe = t.dir / "tmpdir"
+    tmp_probe.mkdir()
+    env = {**os.environ, "TMPDIR": str(tmp_probe)}
+    t.fails("convert", f, "--to", "csv", env=env)
+    leftovers = list(tmp_probe.glob("mer-*"))
+    expect(not leftovers, f"leftover temp directories in TMPDIR: {[p.name for p in leftovers]}")
 
 
 @check("neg.audio trim with end < start (bad param)")
