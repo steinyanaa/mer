@@ -1594,6 +1594,46 @@ def _(t):
     expect(sorted(zip_of(out).namelist()) == ["data.csv", "long.txt"], f"names {zip_of(out).namelist()}")
 
 
+@check("archive.hyphen-prefixed filename>tar (no option injection)")
+def _(t):
+    f = t.fx("long.txt", as_name="--use-compress-program=false")
+    out = t.ok("run", "tool.archive.pack-tar", f)[0]
+    with tarfile.open(out) as tf:
+        expect(tf.getnames() == ["--use-compress-program=false"], f"tar names {tf.getnames()}")
+
+
+@check("archive.hyphen-prefixed filename>tar.gz (no option injection)")
+def _(t):
+    f = t.fx("long.txt", as_name="--use-compress-program=false")
+    out = t.ok("run", "tool.archive.pack-tar.gz", f)[0]
+    with tarfile.open(out) as tf:
+        expect(tf.getnames() == ["--use-compress-program=false"], f"tar.gz names {tf.getnames()}")
+    v_magic(b"\x1f\x8b")(t, [out])
+
+
+@check("archive.bare-dash filename>zip (not treated as stdin)")
+def _(t):
+    f = t.fx("long.txt", as_name="-")
+    out = t.ok("run", "tool.archive.pack-zip", f)[0]
+    z = zip_of(out)
+    expect(z.namelist() == ["-"], f"zip names {z.namelist()}")
+    expect(z.read("-") == f.read_bytes(), "bare-dash content differs")
+
+
+@check("archive.Zip Together with hyphen-prefixed filenames (no option injection)")
+def _(t):
+    f1 = t.fx("long.txt", as_name="-T")
+    f2 = t.fx("data.csv", as_name="-TT")
+    f3 = t.fx("data.tsv", as_name="false")
+    f4 = t.fx("subs.srt", as_name="sample.txt")
+    f5 = t.fx("subs.vtt", as_name="-")
+    out = t.ok("run", "tool.archive.pack-together", f1, f2, f3, f4, f5)[0]
+    z = zip_of(out)
+    expect(sorted(z.namelist()) == ["-", "-T", "-TT", "false", "sample.txt"], f"names {z.namelist()}")
+    expect(z.read("-") == f5.read_bytes(), "bare-dash content differs")
+    expect(z.read("-T") == f1.read_bytes(), "-T content differs")
+
+
 # ---- PDF -------------------------------------------------------------------------------------------------------
 
 
