@@ -271,8 +271,21 @@ private struct GeneralTab: View {
             }
         }
         SettingsCard(title: Loc.t("System")) {
-            SettingsRow(title: Loc.t("Launch at login")) {
-                Toggle("", isOn: $s.launchAtLogin).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
+            VStack(alignment: .leading, spacing: 6) {
+                SettingsRow(title: Loc.t("Launch at login")) {
+                    Toggle("", isOn: $s.launchAtLogin).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
+                }
+                if let err = s.launchAtLoginError {
+                    HStack(alignment: .top, spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .padding(.top, 1)
+                        Text(Loc.f("Could not update login item: %@", err))
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(.red)
+                }
             }
             Divider().opacity(0.4)
             SettingsRow(title: Loc.t("Command palette"), subtitle: Loc.t("Opens for the current Finder selection")) {
@@ -285,6 +298,7 @@ private struct GeneralTab: View {
                 Button(Loc.t("Install `mer`")) { cliMessage = AppDelegate.installCLI() }.glassButton()
             }
         }
+        .onAppear { s.refreshLaunchAtLoginStatus() }
     }
 }
 
@@ -402,7 +416,8 @@ private struct EnginesTab: View {
 }
 
 private struct RecipesTab: View {
-    @State private var count = RecipeInfo.userCount()
+    @State private var count = ActionRegistry.shared.userRecipeCount
+    @State private var loadErrors = ActionRegistry.shared.userRecipeErrors
 
     var body: some View {
         SettingsCard(title: nil) {
@@ -417,12 +432,46 @@ private struct RecipesTab: View {
         }
         SettingsCard(title: Loc.f(count == 1 ? "%d custom recipe loaded" : "%d custom recipes loaded", count)) {
             HStack(spacing: 10) {
-                Button(Loc.t("Create Example")) { RecipeInfo.writeExample(); count = RecipeInfo.userCount() }.glassButton()
+                Button(Loc.t("Create Example")) { RecipeInfo.writeExample(); reloadRecipes() }.glassButton()
                 Button(Loc.t("Open Folder")) { RecipeInfo.openFolder() }.glassButton()
                 Spacer()
-                Button(Loc.t("Reload")) { ActionRegistry.shared.reload(); count = RecipeInfo.userCount() }.tint(Theme.accent).glassButton(prominent: true)
+                Button(Loc.t("Reload")) { reloadRecipes() }.tint(Theme.accent).glassButton(prominent: true)
+            }
+            if !loadErrors.isEmpty {
+                Divider().opacity(0.4)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(Loc.f(loadErrors.count == 1 ? "%d file could not be loaded" : "%d files could not be loaded", loadErrors.count))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.red)
+                    ForEach(loadErrors) { err in
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(err.fileName)
+                                    .font(.caption.monospaced().weight(.semibold))
+                                Text(err.message)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
             }
         }
+        .onAppear {
+            count = ActionRegistry.shared.userRecipeCount
+            loadErrors = ActionRegistry.shared.userRecipeErrors
+        }
+    }
+
+    private func reloadRecipes() {
+        ActionRegistry.shared.reload()
+        count = ActionRegistry.shared.userRecipeCount
+        loadErrors = ActionRegistry.shared.userRecipeErrors
     }
 }
 
@@ -443,8 +492,7 @@ enum RecipeInfo {
     """
 
     static func userCount() -> Int {
-        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" }.count
+        ActionRegistry.shared.userRecipeCount
     }
 
     static func openFolder() {

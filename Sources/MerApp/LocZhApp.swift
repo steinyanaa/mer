@@ -66,5 +66,19 @@ enum LocZhApp {
         "Key test": "按键检测", "Hold ⇧, ⌘ or ⌃ to check that Mer can see it": "按住 ⇧、⌘ 或 ⌃，检查 Mer 能否检测到",
         "Opens the “%@” wheel": "会打开“%@”转盘", "No wheel key is held": "没有按住转盘按键",
         "Create Example": "创建示例", "Open Folder": "打开文件夹", "Reload": "重新载入",
+
+        // validation & error feedback
+        "Allow Mer to control Finder in System Settings → Privacy & Security → Automation":
+            "请在“系统设置 → 隐私与安全性 → 自动化”中允许 Mer 控制访达",
+        "Open Settings": "打开设置",
+        "Could not read Finder selection: %@": "无法读取访达选中项：%@",
+        "Could not initialise Finder script": "无法初始化访达脚本",
+        "Unknown error": "未知错误",
+        "Moved %d, failed %d: %@": "已移动 %d 项，失败 %d 项：%@",
+        "Failed to move %d item: %@": "移动 %d 个项目失败：%@",
+        "Failed to move %d items: %@": "移动 %d 个项目失败：%@",
+        "Could not update login item: %@": "无法更新登录项：%@",
+        "%d file could not be loaded": "%d 个文件无法载入",
+        "%d files could not be loaded": "%d 个文件无法载入",
     ]
 }

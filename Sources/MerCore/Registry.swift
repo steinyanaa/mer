@@ -5,12 +5,24 @@ public final class ActionRegistry: @unchecked Sendable {
 
     private let lock = NSLock()
     private var _all: [MerAction] = []
+    private var _userRecipeCount: Int = 0
+    private var _userRecipeErrors: [RecipeLoadError] = []
 
     public init() { reload() }
 
     public var all: [MerAction] {
         lock.lock(); defer { lock.unlock() }
         return _all
+    }
+
+    public var userRecipeCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _userRecipeCount
+    }
+
+    public var userRecipeErrors: [RecipeLoadError] {
+        lock.lock(); defer { lock.unlock() }
+        return _userRecipeErrors
     }
 
     /// Rebuilds the action list (call after installing an engine or editing recipes).
@@ -27,12 +39,17 @@ public final class ActionRegistry: @unchecked Sendable {
         list += SubtitleEngine.actions()
         list += ArchiveEngine.actions()
         list += OfficeBridge.actions()
-        list += RecipeEngine.actions()
+        let loadedRecipes = RecipeEngine.loadActions()
+        list += loadedRecipes.actions
 
         // First registration of an id wins (native engines are registered before external ones).
         var seen = Set<String>()
         list = list.filter { seen.insert($0.id).inserted }
-        lock.lock(); _all = list; lock.unlock()
+        lock.lock()
+        _all = list
+        _userRecipeCount = loadedRecipes.userRecipeCount
+        _userRecipeErrors = loadedRecipes.userRecipeErrors
+        lock.unlock()
     }
 
     public func action(id: String) -> MerAction? {

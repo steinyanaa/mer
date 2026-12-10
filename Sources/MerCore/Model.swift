@@ -50,12 +50,42 @@ public struct Param: Identifiable, Sendable {
     public let label: String
     public let kind: Kind
     public let defaultValue: String
+    public let required: Bool
 
-    public init(key: String, label: String, kind: Kind = .text, defaultValue: String = "") {
+    public init(key: String, label: String, kind: Kind = .text, defaultValue: String = "", required: Bool = false) {
         self.key = key
         self.label = label
         self.kind = kind
         self.defaultValue = defaultValue
+        self.required = required
+    }
+
+    /// Validates a single parameter value synchronously. Returns an English error message if invalid, or `nil` if valid.
+    public func validate(_ rawValue: String) -> String? {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch kind {
+        case .text:
+            if required && trimmed.isEmpty {
+                return "This field is required"
+            }
+            return nil
+        case .number:
+            if trimmed.isEmpty {
+                return required ? "This field is required" : "Enter a valid number"
+            }
+            guard let n = Double(trimmed), n.isFinite else {
+                return "Enter a valid number"
+            }
+            return nil
+        case .choice(let options):
+            if options.isEmpty {
+                return required && trimmed.isEmpty ? "This field is required" : nil
+            }
+            if !options.contains(rawValue) {
+                return "Choose a valid option"
+            }
+            return nil
+        }
     }
 }
 
@@ -123,6 +153,18 @@ public struct MerAction: Identifiable, Sendable {
         self.minFiles = minFiles
         self.accepts = accepts
         self.work = work
+    }
+
+    /// Validates all parameter values synchronously, returning `[param.key: errorMessage]` for invalid fields.
+    public func validateParams(_ values: [String: String]) -> [String: String] {
+        var errors: [String: String] = [:]
+        for p in params {
+            let value = values[p.key] ?? ""
+            if let err = p.validate(value) {
+                errors[p.key] = err
+            }
+        }
+        return errors
     }
 }
 

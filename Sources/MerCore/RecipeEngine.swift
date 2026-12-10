@@ -35,23 +35,105 @@ public struct Recipe: Codable, Sendable {
     }
 }
 
+public struct RecipeLoadError: Identifiable, Sendable, Equatable {
+    public var id: String { fileName }
+    public let fileName: String
+    public let message: String
+
+    public init(fileName: String, message: String) {
+        self.fileName = fileName
+        self.message = message
+    }
+}
+
+public struct UserRecipeLoadResult: Sendable {
+    public let recipes: [Recipe]
+    public let errors: [RecipeLoadError]
+
+    public init(recipes: [Recipe], errors: [RecipeLoadError]) {
+        self.recipes = recipes
+        self.errors = errors
+    }
+}
+
 enum RecipeEngine {
     static var userRecipesDirectory: URL { Tooling.supportDirectory.appendingPathComponent("Recipes", isDirectory: true) }
 
     static func actions() -> [MerAction] {
-        (BuiltinRecipes.all + loadUserRecipes()).compactMap(action(for:))
+        loadActions().actions
     }
 
-    static func loadUserRecipes() -> [Recipe] {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: userRecipesDirectory, includingPropertiesForKeys: nil) else { return [] }
-        var recipes: [Recipe] = []
-        let decoder = JSONDecoder()
-        for f in files where f.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: f) else { continue }
-            if let many = try? decoder.decode([Recipe].self, from: data) { recipes += many }
-            else if let one = try? decoder.decode(Recipe.self, from: data) { recipes.append(one) }
+    static func loadActions() -> (actions: [MerAction], userRecipeCount: Int, userRecipeErrors: [RecipeLoadError]) {
+        let user = loadUserRecipes()
+        let actions = (BuiltinRecipes.all + user.recipes).compactMap(action(for:))
+        return (actions, user.recipes.count, user.errors)
+    }
+
+    static func loadUserRecipes() -> UserRecipeLoadResult {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: userRecipesDirectory.path) else {
+            return UserRecipeLoadResult(recipes: [], errors: [])
         }
-        return recipes
+        let files: [URL]
+        do {
+            files = try fm.contentsOfDirectory(at: userRecipesDirectory, includingPropertiesForKeys: nil)
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        } catch {
+            return UserRecipeLoadResult(
+                recipes: [],
+                errors: [RecipeLoadError(fileName: userRecipesDirectory.lastPathComponent, message: error.localizedDescription)]
+            )
+        }
+        var recipes: [Recipe] = []
+        var errors: [RecipeLoadError] = []
+        let decoder = JSONDecoder()
+        for f in files where f.pathExtension.lowercased() == "json" {
+            let data: Data
+            do {
+                data = try Data(contentsOf: f)
+            } catch {
+                errors.append(RecipeLoadError(fileName: f.lastPathComponent, message: error.localizedDescription))
+                continue
+            }
+            let firstByte = data.first { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }
+            do {
+                if firstByte == UInt8(ascii: "[") {
+                    recipes += try decoder.decode([Recipe].self, from: data)
+                } else {
+                    recipes.append(try decoder.decode(Recipe.self, from: data))
+                }
+            } catch {
+                errors.append(RecipeLoadError(fileName: f.lastPathComponent, message: describeDecodeError(error)))
+            }
+        }
+        return UserRecipeLoadResult(recipes: recipes, errors: errors)
+    }
+
+    private static func describeDecodeError(_ error: Error) -> String {
+        guard let decoding = error as? DecodingError else { return error.localizedDescription }
+        func pathString(_ path: [CodingKey]) -> String {
+            path.map { key in
+                if let i = key.intValue { return "[\(i)]" }
+                return key.stringValue
+            }.joined(separator: ".")
+        }
+        switch decoding {
+        case .keyNotFound(let key, let ctx):
+            let p = pathString(ctx.codingPath + [key])
+            return "Missing field '\(p)'"
+        case .typeMismatch(_, let ctx):
+            let p = pathString(ctx.codingPath)
+            return p.isEmpty ? ctx.debugDescription : "Invalid type for '\(p)': \(ctx.debugDescription)"
+        case .valueNotFound(_, let ctx):
+            let p = pathString(ctx.codingPath)
+            return p.isEmpty ? ctx.debugDescription : "Missing value for '\(p)'"
+        case .dataCorrupted(let ctx):
+            let p = pathString(ctx.codingPath)
+            let underlying = ctx.underlyingError?.localizedDescription ?? ctx.debugDescription
+            return p.isEmpty ? underlying : "Invalid value for '\(p)': \(underlying)"
+        @unknown default:
+            return error.localizedDescription
+        }
     }
 
     static func action(for r: Recipe) -> MerAction? {
@@ -60,7 +142,7 @@ enum RecipeEngine {
         let anything = r.accepts?.contains("*") ?? false
         let out = r.output.lowercased()
         let params = (r.params ?? []).map {
-            Param(key: $0.key, label: $0.label, kind: $0.type == "number" ? .number : .text, defaultValue: $0.defaultValue ?? "")
+            Param(key: $0.key, label: $0.label, kind: $0.type == "number" ? .number : .text, defaultValue: $0.defaultValue ?? "", required: $0.required ?? false)
         }
         return MerAction(
             id: r.id, kind: r.kind, title: r.title, subtitle: r.subtitle, category: r.category,

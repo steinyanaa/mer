@@ -3,12 +3,19 @@ import SwiftUI
 import Combine
 import MerCore
 
+struct ToastMessage {
+    let text: String
+    let isError: Bool
+    let actionTitle: String?
+    let action: (() -> Void)?
+}
+
 /// Small floating job list in the bottom-right corner.
 @MainActor
 final class HUDController: ObservableObject {
     static let shared = HUDController()
 
-    @Published var message: String?
+    @Published var toastMessage: ToastMessage?
     private var panel: GlassSurfacePanel?
     private var hideTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
@@ -24,10 +31,20 @@ final class HUDController: ObservableObject {
         }
     }
 
-    func toast(_ text: String) {
-        message = text
+    func toast(_ text: String, isError: Bool = false, actionTitle: String? = nil, action: (() -> Void)? = nil) {
+        toastMessage = ToastMessage(text: text, isError: isError, actionTitle: actionTitle, action: action)
         show()
-        scheduleHide(after: 2.2)
+        let duration: Double = isError ? (action != nil ? 10.0 : 8.0) : 2.2
+        scheduleHide(after: duration)
+    }
+
+    func dismissToast() {
+        toastMessage = nil
+        let hasActiveOrRecentJobs = !JobCenter.shared.jobs.isEmpty
+        if !hasActiveOrRecentJobs {
+            hideTask?.cancel()
+            panel?.orderOut(nil)
+        }
     }
 
     func show() {
@@ -66,7 +83,7 @@ final class HUDController: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             let busy = JobCenter.shared.jobs.contains { !$0.isFinished }
             if busy { self.scheduleHide(after: 2); return }
-            self.message = nil
+            self.toastMessage = nil
             self.panel?.orderOut(nil)
         }
     }
@@ -81,12 +98,8 @@ struct HUDView: View {
         let recent = Array(center.jobs.prefix(3))
         GlassGroup(spacing: 10) {
             VStack(alignment: .trailing, spacing: 8) {
-                if let m = hud.message {
-                    Label(m, systemImage: "checkmark.circle.fill")
-                        .symbolRenderingMode(.multicolor)
-                        .font(.callout.weight(.medium))
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .glassCard(Capsule())
+                if let toast = hud.toastMessage {
+                    toastCard(toast)
                 }
                 ForEach(recent) { job in
                     JobRow(job: job, compact: true)
@@ -100,7 +113,49 @@ struct HUDView: View {
         .frame(width: 360, alignment: .trailing)
         .padding(GlassSurface.shadowPad)
         .fontDesign(.rounded)
-        .opacity(recent.isEmpty && hud.message == nil ? 0 : 1)
+        .opacity(recent.isEmpty && hud.toastMessage == nil ? 0 : 1)
+    }
+
+    @ViewBuilder
+    private func toastCard(_ toast: ToastMessage) -> some View {
+        if toast.isError {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(toast.text)
+                        .font(.callout.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(4)
+                    if let title = toast.actionTitle, let action = toast.action {
+                        Button(title) {
+                            action()
+                            hud.dismissToast()
+                        }
+                        .controlSize(.small)
+                        .tint(Theme.accent)
+                        .glassButton(prominent: true)
+                    }
+                }
+                Spacer(minLength: 4)
+                Button { hud.dismissToast() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(Loc.t("Dismiss"))
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .glassCard(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else {
+            Label(toast.text, systemImage: "checkmark.circle.fill")
+                .symbolRenderingMode(.multicolor)
+                .font(.callout.weight(.medium))
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .glassCard(Capsule())
+        }
     }
 }
 
