@@ -20,12 +20,14 @@ enum DOCXReader {
 
     struct StyleInfo { var name = "", basedOn = "", outline: Int? }
 
-    private static func headingLevel(_ id: String, in styles: [String: StyleInfo]) -> Int? {
+    private static let headingStyleRegex = NSRegularExpression.compiled(#"^heading\s*([1-9])$"#)
+
+    static func headingLevel(_ id: String, in styles: [String: StyleInfo]) -> Int? {
         var current = id
         for _ in 0..<6 {
             guard let s = styles[current] else { return nil }
             let n = s.name.lowercased()
-            if let m = n.firstMatch(#"^heading\s*([1-9])$"#) { return Int(m[1]) }
+            if let m = n.firstMatch(Self.headingStyleRegex) { return Int(m[1]) }
             if n == "title" { return 1 }
             if n == "subtitle" { return 2 }
             if let o = s.outline { return min(o + 1, 6) }
