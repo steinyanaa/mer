@@ -114,11 +114,25 @@ extension View {
 ///
 /// Liquid Glass drops to a flat, heavily frosted look in windows that AppKit does not consider active. Making the panel key
 /// fixes that but steals keystrokes from whatever app the user is typing in. AppKit also treats a window that reports
-/// *main appearance* as active for glass, so we claim that appearance while never becoming key or main: the frontmost app,
-/// its first responder and the app's activation state stay untouched. `hasMainAppearance`/`hasKeyAppearance` are not in the
-/// public headers; if they ever go away the override is simply never called and the glass falls back to the frosted look.
+/// *main appearance* as active for glass, so we claim that appearance while staying passive by default: the frontmost app,
+/// its first responder and the app's activation state stay untouched during passive presentation. When the user explicitly
+/// requests keyboard focus, navigates with VoiceOver, or clicks an interactive control, the panel opts into key focus and
+/// resets back to passive mode on Escape or key resignation. `hasMainAppearance`/`hasKeyAppearance` are not in the public
+/// headers; if they ever go away the override is simply never called and the glass falls back to the frosted look.
 class GlassSurfacePanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    private static let interactiveRoles: Set<NSAccessibility.Role> = [
+        .button, .menuButton, .popUpButton, .checkBox, .radioButton, .textField, .comboBox, .disclosureTriangle
+    ]
+
+    private(set) var allowsKeyFocus = false
+    private var previousApp: NSRunningApplication?
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+
+    var onKeyFocusChange: ((Bool) -> Void)?
+    var onEscapeCommand: (() -> Void)?
+    var onCloseCommand: (() -> Void)?
+
+    override var canBecomeKey: Bool { allowsKeyFocus }
     override var canBecomeMain: Bool { false }
     @objc(hasMainAppearance) var glassHasMainAppearance: Bool { true }
     @objc(hasKeyAppearance) var glassHasKeyAppearance: Bool { true }
@@ -133,6 +147,134 @@ class GlassSurfacePanel: NSPanel {
         hasShadow = false          // the glass draws its own soft shadow inside the (padded) window
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        setAccessibilitySubrole(.floatingWindow)
+
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: self,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.allowsKeyFocus else { return }
+                self.allowsKeyFocus = false
+                self.previousApp = nil
+                self.onKeyFocusChange?(false)
+            }
+        }
+    }
+
+    deinit {
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+        }
+    }
+
+    /// Opts the panel into keyboard focus, remembering the previously active app so Escape can restore it.
+    func beginKeyFocus(inheritingPreviousAppFrom source: GlassSurfacePanel? = nil) {
+        if let inherited = source?.previousApp {
+            previousApp = inherited
+        } else if !allowsKeyFocus, !NSApp.isActive,
+                  let front = NSWorkspace.shared.frontmostApplication,
+                  front.processIdentifier != NSRunningApplication.current.processIdentifier {
+            previousApp = front
+        }
+
+        let wasAllowed = allowsKeyFocus
+        allowsKeyFocus = true
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+        if !wasAllowed {
+            onKeyFocusChange?(true)
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isKeyWindow else { return }
+            if self.firstResponder === self || self.firstResponder == nil {
+                self.selectNextKeyView(nil)
+            }
+        }
+    }
+
+    /// Returns the panel to passive mode and optionally restores focus to the previously active application.
+    func resignKeyFocus(restorePreviousApp: Bool) {
+        let appToRestore = previousApp
+        let wasAllowed = allowsKeyFocus
+        previousApp = nil
+        allowsKeyFocus = false
+
+        if isKeyWindow {
+            makeFirstResponder(nil)
+            resignKey()
+        }
+        if wasAllowed {
+            onKeyFocusChange?(false)
+        }
+        if restorePreviousApp, let appToRestore, !appToRestore.isTerminated {
+            appToRestore.activate()
+        }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, !allowsKeyFocus, isInteractiveControl(at: event.locationInWindow) {
+            beginKeyFocus()
+        }
+        super.sendEvent(event)
+    }
+
+    override func setAccessibilityFocused(_ accessibilityFocused: Bool) {
+        if accessibilityFocused, !allowsKeyFocus {
+            beginKeyFocus()
+        }
+        super.setAccessibilityFocused(accessibilityFocused)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        guard allowsKeyFocus else { return }
+        resignKeyFocus(restorePreviousApp: true)
+        onEscapeCommand?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, allowsKeyFocus { // Escape
+            cancelOperation(nil)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w", allowsKeyFocus {
+            performClose(nil)
+            return true
+        }
+        if event.keyCode == 53, allowsKeyFocus { // Escape while a child control is focused
+            cancelOperation(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func performClose(_ sender: Any?) {
+        if let onCloseCommand {
+            resignKeyFocus(restorePreviousApp: true)
+            onCloseCommand()
+        } else {
+            resignKeyFocus(restorePreviousApp: true)
+        }
+    }
+
+    private func isInteractiveControl(at windowPoint: NSPoint) -> Bool {
+        if let hitView = contentView?.hitTest(windowPoint), hitView is NSControl {
+            return true
+        }
+        let screenPoint = convertPoint(toScreen: windowPoint)
+        if let hit = contentView?.accessibilityHitTest(screenPoint) as? NSObject,
+           let role = hit.accessibilityRole(),
+           Self.interactiveRoles.contains(role) {
+            return true
+        }
+        return false
     }
 }
 

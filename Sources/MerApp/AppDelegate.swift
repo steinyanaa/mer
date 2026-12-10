@@ -28,6 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HotKey.register(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(cmdKey | optionKey)) { [weak self] in
             self?.convertFinderSelection()
         }
+        HotKey.register(keyCode: UInt32(kVK_ANSI_H), modifiers: UInt32(cmdKey | optionKey | shiftKey)) {
+            HUDController.shared.focusPanel()
+        }
+        HotKey.register(keyCode: UInt32(kVK_ANSI_F), modifiers: UInt32(cmdKey | optionKey | shiftKey)) {
+            FloatShelf.shared.focusNextPanel()
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--appearance"), i + 1 < CommandLine.arguments.count {
             NSApp.appearance = NSAppearance(named: CommandLine.arguments[i + 1] == "dark" ? .darkAqua : .aqua)
         }
@@ -152,6 +158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item(Loc.t("Open Mer"), #selector(openMain))
         item(Loc.t("Convert Files…"), #selector(chooseFilesAction))
         item(Loc.t("Convert Finder Selection"), #selector(convertSelectionAction), key: "t", mods: [.command, .option])
+        item(Loc.t("Focus Activity HUD"), #selector(focusHUDAction), key: "h", mods: [.command, .option, .shift])
+        item(Loc.t("Focus Float Shelf"), #selector(focusFloatShelfAction), key: "f", mods: [.command, .option, .shift])
         menu.addItem(.separator())
         let wheel = NSMenuItem(title: Loc.t("Drag Wheel"), action: #selector(toggleWheel(_:)), keyEquivalent: "")
         wheel.target = self
@@ -199,6 +207,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openSettings() { showSettings() }
     @objc private func chooseFilesAction() { chooseFiles() }
     @objc private func convertSelectionAction() { convertFinderSelection() }
+    @objc private func focusHUDAction() { HUDController.shared.focusPanel() }
+    @objc private func focusFloatShelfAction() { FloatShelf.shared.focusNextPanel() }
     @objc private func toggleWheel(_ sender: NSMenuItem) {
         AppSettings.shared.wheelEnabled.toggle()
         sender.state = AppSettings.shared.wheelEnabled ? .on : .off
@@ -300,19 +310,45 @@ enum FinderSelection {
 }
 
 enum HotKey {
-    nonisolated(unsafe) static var handler: (@MainActor () -> Void)?
+    nonisolated(unsafe) private static var handlers: [UInt32: @MainActor () -> Void] = [:]
+    private static var nextID: UInt32 = 1
+    private static var handlerInstalled = false
+    private static var refs: [EventHotKeyRef] = []
 
     @MainActor
     static func register(keyCode: UInt32, modifiers: UInt32, action: @escaping @MainActor () -> Void) {
-        handler = action
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { HotKey.handler?() } }
-            return noErr
-        }, 1, &spec, nil, nil)
+        if !handlerInstalled {
+            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                var hotKeyID = EventHotKeyID()
+                let status = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard status == noErr else { return status }
+                let id = hotKeyID.id
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        HotKey.handlers[id]?()
+                    }
+                }
+                return noErr
+            }, 1, &spec, nil, nil)
+            handlerInstalled = true
+        }
+        let id = nextID
+        nextID += 1
+        handlers[id] = action
         var ref: EventHotKeyRef?
-        let id = EventHotKeyID(signature: OSType(0x4D494B4E), id: 1)
-        RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4D494B4E), id: id)
+        if RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
+            refs.append(ref)
+        }
     }
 }
 

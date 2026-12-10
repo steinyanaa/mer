@@ -6,9 +6,10 @@ enum LocZhApp {
     static let table: [String: String] = [
         // menu bar & app menu
         "Mer Settings": "Mer 设置", "Open Mer": "打开 Mer", "Convert Files…": "转换文件…",
-        "Convert Finder Selection": "转换访达中选中的文件", "Drag Wheel": "拖拽转盘", "Test Wheel": "测试转盘",
+        "Convert Finder Selection": "转换访达中选中的文件", "Focus Activity HUD": "聚焦活动悬浮窗", "Focus Float Shelf": "聚焦悬浮卡片",
+        "Drag Wheel": "拖拽转盘", "Test Wheel": "测试转盘",
         "Open Drag Log": "打开拖拽日志", "Settings…": "设置…", "Quit Mer": "退出 Mer",
-        "Edit": "编辑", "Cut": "剪切", "Copy": "拷贝", "Paste": "粘贴", "Select All": "全选", "Window": "窗口", "Close": "关闭",
+        "Edit": "编辑", "Cut": "剪切", "Copy": "拷贝", "Paste": "粘贴", "Select All": "全选", "Window": "窗口", "Close": "关闭", "Open": "打开",
         "Choose": "选取", "Select a file in Finder first": "请先在访达中选中文件", "Convert with Mer": "用 Mer 转换",
         "Not running from a packaged app — build with Scripts/bundle.sh.": "当前不是打包后的应用——请先用 Scripts/bundle.sh 构建。",
         "Installed at ~/.local/bin/mer (make sure it is on your PATH).": "已安装到 ~/.local/bin/mer（请确认它在 PATH 中）。",
@@ -23,7 +24,7 @@ enum LocZhApp {
         "Copied %@": "已拷贝 %@", "Moved %d item to %@": "已将 %d 个项目移到 %@", "Moved %d items to %@": "已将 %d 个项目移到 %@",
 
         // HUD / jobs
-        "%d files": "%d 个文件", "Reveal in Finder": "在访达中显示", "Cancel": "取消",
+        "Mer Activity": "Mer 活动", "%d files": "%d 个文件", "Reveal in Finder": "在访达中显示", "Cancel": "取消",
 
         // palette
         "All": "全部", "Search formats and tools": "搜索格式和工具", "Nothing matches": "没有匹配项", "Tool": "工具",
