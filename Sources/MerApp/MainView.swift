@@ -275,6 +275,13 @@ private struct GeneralTab: View {
                 Toggle("", isOn: $s.launchAtLogin).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
             }
             Divider().opacity(0.4)
+            SettingsRow(
+                title: Loc.t("Auto-hide status HUD"),
+                subtitle: Loc.t("Turn off to keep notifications visible until dismissed")
+            ) {
+                Toggle("", isOn: $s.hudAutoHide).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
+            }
+            Divider().opacity(0.4)
             SettingsRow(title: Loc.t("Command palette"), subtitle: Loc.t("Opens for the current Finder selection")) {
                 Text("⌥⌘T").font(.callout.monospaced().weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 4)
@@ -282,8 +289,20 @@ private struct GeneralTab: View {
             }
             Divider().opacity(0.4)
             SettingsRow(title: Loc.t("Command-line tool"), subtitle: cliMessage.isEmpty ? Loc.t("Use Mer from Terminal as `mer`") : cliMessage) {
-                Button(Loc.t("Install `mer`")) { cliMessage = AppDelegate.installCLI() }.glassButton()
+                Button(Loc.t("Install `mer`")) {
+                    let msg = AppDelegate.installCLI()
+                    cliMessage = msg
+                    let isError = msg.hasPrefix("Failed:") || msg == Loc.t("Not running from a packaged app — build with Scripts/bundle.sh.")
+                    AccessibilityAnnouncer.shared.announce(
+                        msg,
+                        priority: isError ? .high : .medium,
+                        channel: "settings.cli"
+                    )
+                }.glassButton()
             }
+        }
+        .onDisappear {
+            AccessibilityAnnouncer.shared.reset(channel: "settings.cli")
         }
     }
 }
@@ -331,20 +350,51 @@ private struct KeyTester: View {
             let held = [("⇧ Shift", NSEvent.ModifierFlags.shift), ("⌘ Command", .command), ("⌃ Control", .control), ("⌥ Option", .option)]
                 .filter { flags.contains($0.1) }.map(\.0)
             let layer = s.layer(for: flags)
-            HStack(spacing: 12) {
-                Image(systemName: held.isEmpty ? "keyboard" : "keyboard.fill")
-                    .font(.title2).foregroundStyle(held.isEmpty ? Color.secondary : Theme.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(held.isEmpty ? Loc.t("Hold ⇧, ⌘ or ⌃ to check that Mer can see it") : held.joined(separator: " + "))
-                        .font(.body.weight(.medium))
-                    if let layer {
-                        Text(Loc.f("Opens the “%@” wheel", layer.title)).font(.caption).foregroundStyle(Theme.accentDeep)
-                    } else {
-                        Text(Loc.t("No wheel key is held")).font(.caption).foregroundStyle(.secondary)
-                    }
+            KeyTesterContent(held: held, layer: layer)
+        }
+        .onDisappear {
+            AccessibilityAnnouncer.shared.reset(channel: "settings.keyTester")
+        }
+    }
+}
+
+private struct KeyTesterContent: View {
+    let held: [String]
+    let layer: WheelLayer?
+
+    private var statusAnnouncement: String {
+        if held.isEmpty {
+            return Loc.t("No wheel key is held")
+        }
+        let keys = held.joined(separator: " + ")
+        if let layer {
+            return "\(keys). \(Loc.f("Opens the “%@” wheel", layer.title))"
+        }
+        return "\(keys). \(Loc.t("No wheel key is held"))"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: held.isEmpty ? "keyboard" : "keyboard.fill")
+                .font(.title2).foregroundStyle(held.isEmpty ? Color.secondary : Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(held.isEmpty ? Loc.t("Hold ⇧, ⌘ or ⌃ to check that Mer can see it") : held.joined(separator: " + "))
+                    .font(.body.weight(.medium))
+                if let layer {
+                    Text(Loc.f("Opens the “%@” wheel", layer.title)).font(.caption).foregroundStyle(Theme.accentDeep)
+                } else {
+                    Text(Loc.t("No wheel key is held")).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
             }
+            Spacer()
+        }
+        .onChange(of: statusAnnouncement) { _, text in
+            AccessibilityAnnouncer.shared.announce(
+                text,
+                priority: .low,
+                channel: "settings.keyTester",
+                debounce: 0.15
+            )
         }
     }
 }
@@ -354,20 +404,67 @@ private struct EnginesTab: View {
     @State private var tick = 0
 
     var body: some View {
-        SettingsCard(title: nil) {
-            Text(Loc.t("Mer converts the common formats on its own. Optional engines unlock many more and are detected automatically."))
-                .font(.callout).foregroundStyle(.secondary)
-            if installer.brewPath == nil {
-                Label(Loc.t("Installing engines needs Homebrew (brew.sh)."), systemImage: "info.circle")
-                    .font(.callout).foregroundStyle(Theme.accentDeep)
+        Group {
+            SettingsCard(title: nil) {
+                Text(Loc.t("Mer converts the common formats on its own. Optional engines unlock many more and are detected automatically."))
+                    .font(.callout).foregroundStyle(.secondary)
+                if installer.brewPath == nil {
+                    Label(Loc.t("Installing engines needs Homebrew (brew.sh)."), systemImage: "info.circle")
+                        .font(.callout).foregroundStyle(Theme.accentDeep)
+                }
+            }
+            ForEach(Engines.catalogue) { e in engineCard(e) }
+            HStack {
+                Spacer()
+                Button { ActionRegistry.shared.reload(); tick += 1 } label: { Label(Loc.t("Re-scan"), systemImage: "arrow.clockwise") }.glassButton()
+            }
+            .id(tick)
+        }
+        .onChange(of: installer.states) { oldStates, newStates in
+            announceStateTransitions(from: oldStates, to: newStates)
+        }
+    }
+
+    private func announceStateTransitions(
+        from oldStates: [String: EngineInstaller.State],
+        to newStates: [String: EngineInstaller.State]
+    ) {
+        for e in Engines.catalogue {
+            let old = oldStates[e.binary] ?? .idle
+            let new = newStates[e.binary] ?? .idle
+            guard old != new else { continue }
+
+            let channel = "settings.engine.\(e.binary)"
+            switch new {
+            case .installing:
+                if case .installing = old { continue }
+                AccessibilityAnnouncer.shared.announce(
+                    Loc.f("Installing %@", e.name),
+                    priority: .medium,
+                    channel: channel
+                )
+            case .done:
+                AccessibilityAnnouncer.shared.announce(
+                    Loc.f("%@ installed", e.name),
+                    priority: .medium,
+                    channel: channel
+                )
+            case .failed(let msg):
+                AccessibilityAnnouncer.shared.announce(
+                    Loc.f("Failed to install %@: %@", e.name, Loc.message(msg)),
+                    priority: .high,
+                    channel: channel
+                )
+            case .idle:
+                if case .installing = old {
+                    AccessibilityAnnouncer.shared.announce(
+                        Loc.f("Cancelled installing %@", e.name),
+                        priority: .medium,
+                        channel: channel
+                    )
+                }
             }
         }
-        ForEach(Engines.catalogue) { e in engineCard(e) }
-        HStack {
-            Spacer()
-            Button { ActionRegistry.shared.reload(); tick += 1 } label: { Label(Loc.t("Re-scan"), systemImage: "arrow.clockwise") }.glassButton()
-        }
-        .id(tick)
     }
 
     private func engineCard(_ e: EngineInfo) -> some View {

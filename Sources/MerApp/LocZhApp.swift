@@ -24,9 +24,12 @@ enum LocZhApp {
 
         // HUD / jobs
         "%d files": "%d 个文件", "Reveal in Finder": "在访达中显示", "Cancel": "取消",
+        "Completed: %@": "已完成：%@", "Completed: %@, %@": "已完成：%@，%@",
+        "Cancelled: %@": "已取消：%@", "Failed: %@. %@": "失败：%@。%@",
 
         // palette
         "All": "全部", "Search formats and tools": "搜索格式和工具", "Nothing matches": "没有匹配项", "Tool": "工具",
+        "%d match": "%d 个匹配项", "%d matches": "%d 个匹配项",
         "Back": "返回", "Run": "运行", "Dismiss": "关闭", "navigate": "选择", "run": "运行", "switch": "切换", "close": "关闭",
 
         // wheel
@@ -44,6 +47,7 @@ enum LocZhApp {
         "No folder chosen": "未选择文件夹", "Choose…": "选择…", "Move originals to Trash": "将原文件移到废纸篓",
         "After a successful conversion": "转换成功后", "Reveal results in Finder": "完成后在访达中显示结果",
         "System": "系统", "Launch at login": "登录时启动", "Command palette": "命令面板",
+        "Auto-hide status HUD": "自动隐藏状态浮窗", "Turn off to keep notifications visible until dismissed": "关闭后通知会一直显示，直到手动关闭",
         "Opens for the current Finder selection": "对访达中当前选中的文件打开", "Command-line tool": "命令行工具",
         "Use Mer from Terminal as `mer`": "在终端中使用 `mer` 命令", "Install `mer`": "安装 `mer`",
         "Language": "语言", "Follow System": "跟随系统", "Interface language": "界面语言",
@@ -58,6 +62,8 @@ enum LocZhApp {
             "Mer 本身就能转换常见格式。可选引擎能解锁更多格式，并且会被自动检测。",
         "Installing engines needs Homebrew (brew.sh).": "安装引擎需要 Homebrew（brew.sh）。",
         "Re-scan": "重新检测", "Installed": "已安装", "Install": "安装",
+        "Installing %@": "正在安装 %@", "%@ installed": "%@ 已安装",
+        "Failed to install %@: %@": "安装 %@ 失败：%@", "Cancelled installing %@": "已取消安装 %@",
         "Recipes teach Mer new conversions by calling any command-line tool. Drop a `.json` file in the Recipes folder and press Reload.":
             "配方可以让 Mer 通过调用任意命令行工具获得新的转换能力。把 `.json` 文件放进配方文件夹，然后点“重新载入”。",
         "Example": "示例", "Placeholders: {tool} {input} {output} {inputs} {name} {dir} {tmpdir} {param:key}":

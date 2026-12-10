@@ -52,6 +52,7 @@ final class AppSettings: ObservableObject {
     @Published var customOutputPath: String { didSet { d.set(customOutputPath, forKey: "customOutputPath") } }
     @Published var trashOriginals: Bool { didSet { d.set(trashOriginals, forKey: "trashOriginals") } }
     @Published var revealWhenDone: Bool { didSet { d.set(revealWhenDone, forKey: "revealWhenDone") } }
+    @Published var hudAutoHide: Bool { didSet { d.set(hudAutoHide, forKey: "hudAutoHide") } }
     @Published var launchAtLogin: Bool {
         didSet {
             d.set(launchAtLogin, forKey: "launchAtLogin")
@@ -75,6 +76,7 @@ final class AppSettings: ObservableObject {
         customOutputPath = UserDefaults.standard.string(forKey: "customOutputPath") ?? ""
         trashOriginals = bool("trashOriginals", false)
         revealWhenDone = bool("revealWhenDone", false)
+        hudAutoHide = bool("hudAutoHide", true)
         launchAtLogin = bool("launchAtLogin", false)
     }
 
