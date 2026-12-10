@@ -43,7 +43,7 @@ public final class EngineInstaller: ObservableObject {
                                           "NONINTERACTIVE": "1"],
                                     onStderr: { chunk in Task { @MainActor in self?.progress(engine, chunk) } },
                                     onStdout: { chunk in Task { @MainActor in self?.progress(engine, chunk) } })
-                ActionRegistry.shared.reload()
+                await ActionRegistry.shared.reloadAsync()
                 self?.states[engine.binary] = engine.installed ? .done : .failed("Installed, but \(engine.binary) was not found")
             } catch is CancellationError {
                 self?.states[engine.binary] = .idle

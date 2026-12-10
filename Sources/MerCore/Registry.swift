@@ -15,6 +15,19 @@ public final class ActionRegistry: @unchecked Sendable {
 
     /// Rebuilds the action list (call after installing an engine or editing recipes).
     public func reload() {
+        let list = Self.buildActions()
+        lock.lock(); _all = list; lock.unlock()
+    }
+
+    /// Rebuilds the action list off the caller's actor (e.g. off `@MainActor`).
+    public func reloadAsync() async {
+        let list = await Task.detached(priority: .userInitiated) {
+            Self.buildActions()
+        }.value
+        lock.lock(); _all = list; lock.unlock()
+    }
+
+    private static func buildActions() -> [MerAction] {
         Tooling.resetCache()
         var list: [MerAction] = []
         list += ImageEngine.actions()
@@ -31,8 +44,7 @@ public final class ActionRegistry: @unchecked Sendable {
 
         // First registration of an id wins (native engines are registered before external ones).
         var seen = Set<String>()
-        list = list.filter { seen.insert($0.id).inserted }
-        lock.lock(); _all = list; lock.unlock()
+        return list.filter { seen.insert($0.id).inserted }
     }
 
     public func action(id: String) -> MerAction? {

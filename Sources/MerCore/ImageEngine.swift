@@ -54,7 +54,7 @@ enum ImageEngine {
                 },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: t.ext, policy: ctx.policy)
-                    try convert(inputs[0], to: out, target: t)
+                    try await convert(inputs[0], to: out, target: t)
                     return [out]
                 }))
         }
@@ -138,9 +138,9 @@ enum ImageEngine {
 
     // MARK: - Conversion
 
-    static func convert(_ input: URL, to out: URL, target: Target) throws {
+    static func convert(_ input: URL, to out: URL, target: Target) async throws {
         if input.fullExt == "svg" || target.ext == "ico" || target.ext == "icns" {
-            try convertViaBitmap(input, to: out, target: target)
+            try await convertViaBitmap(input, to: out, target: target)
             return
         }
         guard let src = CGImageSourceCreateWithURL(input as CFURL, nil) else {
@@ -174,10 +174,10 @@ enum ImageEngine {
     }
 
     /// SVG sources and icon containers: render to a bitmap first, then write every needed size.
-    static func convertViaBitmap(_ input: URL, to out: URL, target: Target) throws {
+    static func convertViaBitmap(_ input: URL, to out: URL, target: Target) async throws {
         let source: CGImage
         if input.fullExt == "svg" {
-            guard let cg = renderSVG(input, longestSide: target.ext == "ico" || target.ext == "icns" ? 1024 : 2048) else {
+            guard let cg = try await renderSVG(input, longestSide: target.ext == "ico" || target.ext == "icns" ? 1024 : 2048) else {
                 throw MerError.failed("Cannot render SVG")
             }
             source = cg
@@ -226,23 +226,46 @@ enum ImageEngine {
         }
     }
 
-    /// AppKit's SVG renderer, drawn at a useful size (SVGs are often tiny by default).
-    static func renderSVG(_ url: URL, longestSide: Int) -> CGImage? {
-        func render() -> CGImage? {
-            guard let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else { return nil }
-            let scale = CGFloat(longestSide) / max(image.size.width, image.size.height)
-            let w = Int((image.size.width * scale).rounded()), h = Int((image.size.height * scale).rounded())
-            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
-                                             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-                  let gc = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = gc
-            image.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
-            NSGraphicsContext.restoreGraphicsState()
-            return rep.cgImage
+    /// Rasterizes an SVG off the main thread via ImageMagick (when installed) or macOS QuickLook (`qlmanage`).
+    static func renderSVG(_ url: URL, longestSide: Int) async throws -> CGImage? {
+        let tmp = try OutputNamer.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        if let magick = Tooling.find("magick") {
+            let png = tmp.appendingPathComponent("render.png")
+            do {
+                try await Shell.run(magick, [
+                    "-background", "none",
+                    "-density", "192",
+                    "-font", "/System/Library/Fonts/Helvetica.ttc",
+                    url.path,
+                    "-resize", "\(longestSide)x\(longestSide)",
+                    png.path,
+                ])
+                if let src = CGImageSourceCreateWithURL(png as CFURL, nil),
+                   let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                    return cg
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Fall back to QuickLook if ImageMagick fails on this SVG.
+            }
         }
-        // NSImage's SVG path is main-thread territory
-        return Thread.isMainThread ? render() : DispatchQueue.main.sync { render() }
+
+        try await Shell.run("/usr/bin/qlmanage", [
+            "-t", "-s", "\(longestSide)", "-o", tmp.path, url.path,
+        ])
+        let expected = tmp.appendingPathComponent(url.lastPathComponent + ".png")
+        let png: URL?
+        if FileManager.default.fileExists(atPath: expected.path) {
+            png = expected
+        } else {
+            png = (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil))?
+                .first { $0.pathExtension.lowercased() == "png" }
+        }
+        guard let png, let src = CGImageSourceCreateWithURL(png as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
     }
 
     static func imagesToPDF(_ inputs: [URL], out: URL) throws {

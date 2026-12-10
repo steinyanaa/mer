@@ -53,19 +53,27 @@ enum FileAction: String, CaseIterable, Identifiable {
             panel.canCreateDirectories = true
             panel.prompt = Loc.t("Move Here")
             guard panel.runModal() == .OK, let dir = panel.url else { return }
-            var moved = 0
-            for url in urls {
-                var dest = dir.appendingPathComponent(url.lastPathComponent)
-                var n = 2
-                while FileManager.default.fileExists(atPath: dest.path) {
-                    let ext = url.pathExtension
-                    let base = url.deletingPathExtension().lastPathComponent
-                    dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
-                    n += 1
+            let items = urls
+            Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                var moved = 0
+                for url in items {
+                    var dest = dir.appendingPathComponent(url.lastPathComponent)
+                    var n = 2
+                    while fm.fileExists(atPath: dest.path) {
+                        let ext = url.pathExtension
+                        let base = url.deletingPathExtension().lastPathComponent
+                        dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
+                        n += 1
+                    }
+                    if (try? fm.moveItem(at: url, to: dest)) != nil { moved += 1 }
                 }
-                if (try? FileManager.default.moveItem(at: url, to: dest)) != nil { moved += 1 }
+                let count = moved
+                let destName = dir.lastPathComponent
+                await MainActor.run {
+                    HUDController.shared.toast(Loc.f(count == 1 ? "Moved %d item to %@" : "Moved %d items to %@", count, destName))
+                }
             }
-            HUDController.shared.toast(Loc.f(moved == 1 ? "Moved %d item to %@" : "Moved %d items to %@", moved, dir.lastPathComponent))
         case .copyPath:
             let pb = NSPasteboard.general
             pb.clearContents()
