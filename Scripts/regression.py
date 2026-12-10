@@ -18,6 +18,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -1592,6 +1593,83 @@ def _(t):
     out = t.ok("run", "tool.archive.pack-together", t.fx("long.txt"), t.fx("data.csv"))[0]
     expect(out.name == "Archive.zip", f"name {out.name}")
     expect(sorted(zip_of(out).namelist()) == ["data.csv", "long.txt"], f"names {zip_of(out).namelist()}")
+
+
+@check("archive.tar>zip rejects escaping symlink")
+def _(t):
+    canary = t.dir / "canary.txt"
+    canary.write_text("CANARY_SECRET_CONTENT\n")
+    tar_path = t.dir / "escape.tar"
+    with tarfile.open(tar_path, "w") as tf:
+        ti = tarfile.TarInfo("leak.txt")
+        ti.type = tarfile.SYMTYPE
+        ti.linkname = str(canary)
+        tf.addfile(ti)
+    t.fails("convert", tar_path, "--to", "zip", has=("symlink",))
+    expect(not (t.dir / "escape.zip").exists(), "escape.zip should not be created for escaping symlink")
+
+
+@check("archive.tar>zip preserves safe relative symlink")
+def _(t):
+    tar_path = t.dir / "safe.tar"
+    with tarfile.open(tar_path, "w") as tf:
+        data = b"inside archive\n"
+        finfo = tarfile.TarInfo("a.txt")
+        finfo.size = len(data)
+        tf.addfile(finfo, io.BytesIO(data))
+        linfo = tarfile.TarInfo("sub/rel.txt")
+        linfo.type = tarfile.SYMTYPE
+        linfo.linkname = "../a.txt"
+        tf.addfile(linfo)
+        binfo = tarfile.TarInfo("sub/broken.txt")
+        binfo.type = tarfile.SYMTYPE
+        binfo.linkname = "../missing.txt"
+        tf.addfile(binfo)
+    out = t.ok("convert", tar_path, "--to", "zip")[0]
+    z = zip_of(out)
+    rel_info = z.getinfo("safe/sub/rel.txt")
+    broken_info = z.getinfo("safe/sub/broken.txt")
+    expect(stat.S_ISLNK(rel_info.external_attr >> 16), f"rel.txt was dereferenced instead of stored as symlink: {oct(rel_info.external_attr >> 16)}")
+    expect(z.read("safe/sub/rel.txt") == b"../a.txt", f"unexpected rel.txt link target: {z.read('safe/sub/rel.txt')!r}")
+    expect(stat.S_ISLNK(broken_info.external_attr >> 16), f"broken.txt was not stored as symlink: {oct(broken_info.external_attr >> 16)}")
+    expect(z.read("safe/sub/broken.txt") == b"../missing.txt", f"unexpected broken.txt link target: {z.read('safe/sub/broken.txt')!r}")
+
+
+@check("archive.folder>zip preserves external symlink without dereferencing")
+def _(t):
+    canary = t.dir / "canary.txt"
+    canary.write_text("CANARY_SECRET_CONTENT\n")
+    folder = t.dir / "bundle"
+    folder.mkdir()
+    (folder / "normal.txt").write_text("ok\n")
+    os.symlink(str(canary), folder / "leak.txt")
+    out = t.ok("run", "tool.archive.pack-zip", folder)[0]
+    z = zip_of(out)
+    info = z.getinfo("bundle/leak.txt")
+    expect(stat.S_ISLNK(info.external_attr >> 16), f"leak.txt was dereferenced: {oct(info.external_attr >> 16)}")
+    payload = z.read("bundle/leak.txt")
+    expect(b"CANARY_SECRET_CONTENT" not in payload, "canary file contents leaked into zip")
+    expect(payload == str(canary).encode("utf-8"), f"unexpected symlink target payload: {payload!r}")
+
+
+@check("archive.Zip Together preserves nested symlink without dereferencing")
+def _(t):
+    canary = t.dir / "canary.txt"
+    canary.write_text("CANARY_SECRET_CONTENT\n")
+    folder = t.dir / "bundle"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "keep.txt").write_text("kept\n")
+    os.symlink(str(canary), folder / "sub" / "leak.txt")
+    extra = t.fx("long.txt")
+    out = t.ok("run", "tool.archive.pack-together", folder, extra)[0]
+    expect(out.name == "Archive.zip", f"name {out.name}")
+    z = zip_of(out)
+    expect("long.txt" in z.namelist() and "bundle/keep.txt" in z.namelist(), f"missing expected entries: {z.namelist()}")
+    info = z.getinfo("bundle/sub/leak.txt")
+    expect(stat.S_ISLNK(info.external_attr >> 16), f"nested symlink was dereferenced: {oct(info.external_attr >> 16)}")
+    payload = z.read("bundle/sub/leak.txt")
+    expect(b"CANARY_SECRET_CONTENT" not in payload, "canary file contents leaked into Archive.zip")
+    expect(payload == str(canary).encode("utf-8"), f"unexpected nested symlink payload: {payload!r}")
 
 
 # ---- PDF -------------------------------------------------------------------------------------------------------
