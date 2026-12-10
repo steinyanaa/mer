@@ -32,12 +32,15 @@ enum SubtitleEngine {
         return s.replacingOccurrences(of: "\u{FEFF}", with: "").replacingOccurrences(of: "\r\n", with: "\n")
     }
 
-    private static let timeLine = #"(\d{1,2}:)?\d{2}:\d{2}[,.]\d{3}\s+-->\s+(\d{1,2}:)?\d{2}:\d{2}[,.]\d{3}"#
+    private static let timeLineRegex = NSRegularExpression.compiled(#"(\d{1,2}:)?\d{2}:\d{2}[,.]\d{3}\s+-->\s+(\d{1,2}:)?\d{2}:\d{2}[,.]\d{3}"#)
+    private static let cueSettingsRegex = NSRegularExpression.compiled(#"(?<=\d{3})\s+[a-z].*$"#)
+    private static let shortTimestampRegex = NSRegularExpression.compiled(#"(?<![\d:])(\d{2}:\d{2},\d{3})"#)
+    private static let tagRegex = NSRegularExpression.compiled("<[^>]+>")
 
     static func srtToVTT(_ srt: String) -> String {
         var out = ["WEBVTT", ""]
         for line in srt.components(separatedBy: "\n") {
-            if line.range(of: timeLine, options: .regularExpression) != nil {
+            if line.matches(Self.timeLineRegex) {
                 out.append(line.replacingOccurrences(of: ",", with: "."))
             } else { out.append(line) }
         }
@@ -48,11 +51,11 @@ enum SubtitleEngine {
         var cues: [(String, [String])] = []
         for block in vtt.components(separatedBy: "\n\n") {
             let lines = block.components(separatedBy: "\n").filter { !$0.isEmpty }
-            guard let ti = lines.firstIndex(where: { $0.range(of: timeLine, options: .regularExpression) != nil }) else { continue }
+            guard let ti = lines.firstIndex(where: { $0.matches(Self.timeLineRegex) }) else { continue }
             var time = lines[ti].replacingOccurrences(of: ".", with: ",")
-            if let r = time.range(of: #"(?<=\d{3})\s+[a-z].*$"#, options: .regularExpression) { time.removeSubrange(r) }   // cue settings
+            if let r = time.firstMatchRange(Self.cueSettingsRegex) { time.removeSubrange(r) }   // cue settings
             // short timestamps (mm:ss.mmm) need an hour part for SRT
-            time = time.replacingOccurrences(of: #"(?<![\d:])(\d{2}:\d{2},\d{3})"#, with: "00:$1", options: .regularExpression)
+            time = time.replacingMatches(of: Self.shortTimestampRegex, with: "00:$1")
             cues.append((time, Array(lines[(ti + 1)...])))
         }
         return cues.enumerated().map { "\($0.offset + 1)\n\($0.element.0)\n\($0.element.1.joined(separator: "\n"))\n" }
@@ -63,8 +66,8 @@ enum SubtitleEngine {
         var lines: [String] = []
         for line in text.components(separatedBy: "\n") {
             let t = line.trimmingCharacters(in: .whitespaces)
-            if t.isEmpty || t == "WEBVTT" || Int(t) != nil || t.range(of: timeLine, options: .regularExpression) != nil { continue }
-            lines.append(t.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))
+            if t.isEmpty || t == "WEBVTT" || Int(t) != nil || t.matches(Self.timeLineRegex) { continue }
+            lines.append(t.replacingMatches(of: Self.tagRegex, with: ""))
         }
         return lines.joined(separator: "\n") + "\n"
     }

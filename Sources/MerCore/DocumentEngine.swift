@@ -154,6 +154,23 @@ enum TextPDF {
 // MARK: - Minimal Markdown → HTML
 
 enum MarkdownRenderer {
+    private static let headingRegex = NSRegularExpression.compiled(#"^(#{1,6})\s+(.*)$"#)
+    private static let horizontalRuleRegex = NSRegularExpression.compiled(#"^(\*{3,}|-{3,}|_{3,})$"#)
+    private static let blockquoteRegex = NSRegularExpression.compiled(#"^>\s?(.*)$"#)
+    private static let unorderedListRegex = NSRegularExpression.compiled(#"^[-*+]\s+(.*)$"#)
+    private static let orderedListRegex = NSRegularExpression.compiled(#"^\d+[.)]\s+(.*)$"#)
+
+    private static let inlineRules: [(regex: NSRegularExpression, template: String)] = [
+        (.compiled(#"!\[([^\]]*)\]\(([^)]+)\)"#), "<img alt=\"$1\" src=\"$2\"/>"),
+        (.compiled(#"\[([^\]]+)\]\(([^)]+)\)"#), "<a href=\"$2\">$1</a>"),
+        (.compiled(#"`([^`]+)`"#), "<code>$1</code>"),
+        (.compiled(#"\*\*([^*]+)\*\*"#), "<strong>$1</strong>"),
+        (.compiled(#"__([^_]+)__"#), "<strong>$1</strong>"),
+        (.compiled(#"\*([^*]+)\*"#), "<em>$1</em>"),
+        (.compiled(#"(?<![A-Za-z0-9])_([^_]+)_(?![A-Za-z0-9])"#), "<em>$1</em>"),
+        (.compiled(#"~~([^~]+)~~"#), "<del>$1</del>"),
+    ]
+
     static func html(_ source: String, title: String) -> String {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var out: [String] = []
@@ -182,18 +199,18 @@ enum MarkdownRenderer {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { flushParagraph(); closeList(); continue }
 
-            if let m = line.firstMatch(#"^(#{1,6})\s+(.*)$"#) {
+            if let m = line.firstMatch(Self.headingRegex) {
                 flushParagraph(); closeList()
                 out.append("<h\(m[1].count)>\(inline(m[2]))</h\(m[1].count)>")
-            } else if line.firstMatch(#"^(\*{3,}|-{3,}|_{3,})$"#) != nil {
+            } else if line.matches(Self.horizontalRuleRegex) {
                 flushParagraph(); closeList(); out.append("<hr/>")
-            } else if let m = line.firstMatch(#"^>\s?(.*)$"#) {
+            } else if let m = line.firstMatch(Self.blockquoteRegex) {
                 flushParagraph(); closeList(); out.append("<blockquote>\(inline(m[1]))</blockquote>")
-            } else if let m = line.firstMatch(#"^[-*+]\s+(.*)$"#) {
+            } else if let m = line.firstMatch(Self.unorderedListRegex) {
                 flushParagraph()
                 if listKind != "ul" { closeList(); out.append("<ul>"); listKind = "ul" }
                 out.append("<li>\(inline(m[1]))</li>")
-            } else if let m = line.firstMatch(#"^\d+[.)]\s+(.*)$"#) {
+            } else if let m = line.firstMatch(Self.orderedListRegex) {
                 flushParagraph()
                 if listKind != "ol" { closeList(); out.append("<ol>"); listKind = "ol" }
                 out.append("<li>\(inline(m[1]))</li>")
@@ -225,30 +242,52 @@ enum MarkdownRenderer {
 
     static func inline(_ text: String) -> String {
         var s = escape(text)
-        let rules: [(String, String)] = [
-            (#"!\[([^\]]*)\]\(([^)]+)\)"#, "<img alt=\"$1\" src=\"$2\"/>"),
-            (#"\[([^\]]+)\]\(([^)]+)\)"#, "<a href=\"$2\">$1</a>"),
-            (#"`([^`]+)`"#, "<code>$1</code>"),
-            (#"\*\*([^*]+)\*\*"#, "<strong>$1</strong>"),
-            (#"__([^_]+)__"#, "<strong>$1</strong>"),
-            (#"\*([^*]+)\*"#, "<em>$1</em>"),
-            (#"(?<![A-Za-z0-9])_([^_]+)_(?![A-Za-z0-9])"#, "<em>$1</em>"),
-            (#"~~([^~]+)~~"#, "<del>$1</del>"),
-        ]
-        for (pattern, template) in rules {
-            s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        for rule in inlineRules {
+            s = s.replacingMatches(of: rule.regex, with: rule.template)
         }
         return s
     }
 }
 
+extension NSRegularExpression {
+    /// Compiles a static regex pattern once per process; fails fast if a built-in pattern is invalid.
+    static func compiled(_ pattern: String, options: Options = []) -> NSRegularExpression {
+        do {
+            return try NSRegularExpression(pattern: pattern, options: options)
+        } catch {
+            fatalError("Invalid static regular expression \(pattern): \(error)")
+        }
+    }
+}
+
 extension String {
-    /// Returns capture groups (index 0 = whole match) of the first match.
-    func firstMatch(_ pattern: String) -> [String]? {
-        guard let re = try? NSRegularExpression(pattern: pattern),
-              let m = re.firstMatch(in: self, range: NSRange(startIndex..., in: self)) else { return nil }
+    /// Returns capture groups (index 0 = whole match) of the first match using a precompiled regex.
+    func firstMatch(_ regex: NSRegularExpression) -> [String]? {
+        guard let m = regex.firstMatch(in: self, range: NSRange(startIndex..., in: self)) else { return nil }
         return (0..<m.numberOfRanges).map { i in
             Range(m.range(at: i), in: self).map { String(self[$0]) } ?? ""
         }
+    }
+
+    /// Returns the range of the first match using a precompiled regex.
+    func firstMatchRange(_ regex: NSRegularExpression) -> Range<String.Index>? {
+        guard let m = regex.firstMatch(in: self, range: NSRange(startIndex..., in: self)) else { return nil }
+        return Range(m.range, in: self)
+    }
+
+    /// Returns whether the string contains a match for the precompiled regex.
+    func matches(_ regex: NSRegularExpression) -> Bool {
+        regex.firstMatch(in: self, range: NSRange(startIndex..., in: self)) != nil
+    }
+
+    /// Replaces all matches of the precompiled regex using the given ICU replacement template.
+    func replacingMatches(of regex: NSRegularExpression, with template: String) -> String {
+        regex.stringByReplacingMatches(in: self, range: NSRange(startIndex..., in: self), withTemplate: template)
+    }
+
+    /// Returns capture groups (index 0 = whole match) of the first match.
+    func firstMatch(_ pattern: String) -> [String]? {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return firstMatch(re)
     }
 }

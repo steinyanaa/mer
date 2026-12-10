@@ -15,6 +15,9 @@ struct RichPara {
 }
 
 enum RichText {
+    private static let bulletMarkerRegex = NSRegularExpression.compiled(#"^\s*([•◦▪●‣\-\*–·])[\t ]+"#)
+    private static let numberedMarkerRegex = NSRegularExpression.compiled(#"^\s*(\d+[.)]?)(?:\t|[.)] +)"#)
+
     /// Splits attributed text into paragraphs, detecting headings (by font-size rank) and list markers.
     static func paragraphs(from text: NSAttributedString) -> [RichPara] {
         let whole = text.string as NSString
@@ -46,7 +49,7 @@ enum RichText {
             // List marker at the start. macOS stores "1." as "1⇥" (no period) and bullets as "•⇥", so look at the
             // original text including tabs: a bare number only counts as a marker when a tab follows it.
             let original = whole.substring(with: range)
-            let marker = original.firstMatch(#"^\s*([•◦▪●‣\-\*–·])[\t ]+"#) ?? original.firstMatch(#"^\s*(\d+[.)]?)(?:\t|[.)] +)"#)
+            let marker = original.firstMatch(Self.bulletMarkerRegex) ?? original.firstMatch(Self.numberedMarkerRegex)
             if let m = marker {
                 let marker = m[1]
                 // nesting: textutil indents each list level with one more leading tab
