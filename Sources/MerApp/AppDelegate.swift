@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var finderSelectionTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
@@ -218,9 +219,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func convertFinderSelection() {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         if front == "com.apple.finder" {
-            let urls = FinderSelection.get()
-            if !urls.isEmpty { PaletteController.shared.present(files: urls); return }
-            HUDController.shared.toast(Loc.t("Select a file in Finder first"))
+            guard finderSelectionTask == nil else { return }
+            finderSelectionTask = Task { [weak self] in
+                defer { self?.finderSelectionTask = nil }
+                let urls = await FinderSelection.get()
+                guard !Task.isCancelled else { return }
+                if !urls.isEmpty {
+                    PaletteController.shared.present(files: urls)
+                } else {
+                    HUDController.shared.toast(Loc.t("Select a file in Finder first"))
+                }
+            }
             return
         }
         chooseFiles()
@@ -253,9 +262,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func runInTerminal(_ command: String) {
-        let script = "tell application \"Terminal\"\nactivate\ndo script \"\(command.replacingOccurrences(of: "\"", with: "\\\""))\"\nend tell"
-        var err: NSDictionary?
-        NSAppleScript(source: script)?.executeAndReturnError(&err)
+        let script = """
+        on run argv
+          tell application "Terminal"
+            activate
+            do script (item 1 of argv)
+          end tell
+        end run
+        """
+        Task.detached(priority: .userInitiated) {
+            _ = try? await Shell.run("/usr/bin/osascript", ["-e", script, command])
+        }
     }
 
     static func installCLI() -> String {
@@ -274,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum FinderSelection {
-    static func get() -> [URL] {
+    static func get() async -> [URL] {
         let src = """
         tell application "Finder"
           set sel to selection as alias list
@@ -282,20 +299,14 @@ enum FinderSelection {
           repeat with a in sel
             set end of out to POSIX path of a
           end repeat
-          return out
         end tell
+        set AppleScript's text item delimiters to linefeed
+        return out as text
         """
-        var err: NSDictionary?
-        guard let desc = NSAppleScript(source: src)?.executeAndReturnError(&err) else { return [] }
-        var urls: [URL] = []
-        if desc.numberOfItems > 0 {
-            for i in 1...desc.numberOfItems {
-                if let p = desc.atIndex(i)?.stringValue { urls.append(URL(fileURLWithPath: p)) }
-            }
-        } else if let p = desc.stringValue {
-            urls.append(URL(fileURLWithPath: p))
-        }
-        return urls
+        guard let result = try? await Shell.run("/usr/bin/osascript", ["-e", src]) else { return [] }
+        return result.out
+            .split(whereSeparator: \.isNewline)
+            .map { URL(fileURLWithPath: String($0)) }
     }
 }
 

@@ -352,6 +352,7 @@ private struct KeyTester: View {
 private struct EnginesTab: View {
     @ObservedObject private var installer = EngineInstaller.shared
     @State private var tick = 0
+    @State private var reloading = false
 
     var body: some View {
         SettingsCard(title: nil) {
@@ -365,7 +366,15 @@ private struct EnginesTab: View {
         ForEach(Engines.catalogue) { e in engineCard(e) }
         HStack {
             Spacer()
-            Button { ActionRegistry.shared.reload(); tick += 1 } label: { Label(Loc.t("Re-scan"), systemImage: "arrow.clockwise") }.glassButton()
+            Button {
+                guard !reloading else { return }
+                reloading = true
+                Task {
+                    await ActionRegistry.shared.reloadAsync()
+                    tick += 1
+                    reloading = false
+                }
+            } label: { Label(Loc.t("Re-scan"), systemImage: "arrow.clockwise") }.glassButton()
         }
         .id(tick)
     }
@@ -402,7 +411,8 @@ private struct EnginesTab: View {
 }
 
 private struct RecipesTab: View {
-    @State private var count = RecipeInfo.userCount()
+    @State private var count = 0
+    @State private var reloading = false
 
     var body: some View {
         SettingsCard(title: nil) {
@@ -417,12 +427,24 @@ private struct RecipesTab: View {
         }
         SettingsCard(title: Loc.f(count == 1 ? "%d custom recipe loaded" : "%d custom recipes loaded", count)) {
             HStack(spacing: 10) {
-                Button(Loc.t("Create Example")) { RecipeInfo.writeExample(); count = RecipeInfo.userCount() }.glassButton()
+                Button(Loc.t("Create Example")) {
+                    RecipeInfo.writeExample()
+                    Task { count = await RecipeInfo.userCountAsync() }
+                }.glassButton()
                 Button(Loc.t("Open Folder")) { RecipeInfo.openFolder() }.glassButton()
                 Spacer()
-                Button(Loc.t("Reload")) { ActionRegistry.shared.reload(); count = RecipeInfo.userCount() }.tint(Theme.accent).glassButton(prominent: true)
+                Button(Loc.t("Reload")) {
+                    guard !reloading else { return }
+                    reloading = true
+                    Task {
+                        await ActionRegistry.shared.reloadAsync()
+                        count = await RecipeInfo.userCountAsync()
+                        reloading = false
+                    }
+                }.tint(Theme.accent).glassButton(prominent: true)
             }
         }
+        .task { count = await RecipeInfo.userCountAsync() }
     }
 }
 
@@ -445,6 +467,12 @@ enum RecipeInfo {
     static func userCount() -> Int {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }.count
+    }
+
+    static func userCountAsync() async -> Int {
+        await Task.detached(priority: .userInitiated) {
+            userCount()
+        }.value
     }
 
     static func openFolder() {

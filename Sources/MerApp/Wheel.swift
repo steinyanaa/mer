@@ -389,6 +389,7 @@ final class WheelController {
 
 /// Appends to ~/Library/Logs/Mer/drag.log so drag-detection problems can be diagnosed without a debugger.
 enum DragLog {
+    private static let queue = DispatchQueue(label: "mer.draglog", qos: .utility)
     private static let url: URL = {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Mer", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -399,11 +400,16 @@ enum DragLog {
     }()
 
     static func write(_ message: String) {
-        let line = "\(formatter.string(from: Date()))  \(message)\n"
-        if let h = try? FileHandle(forWritingTo: url) {
-            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
-        } else {
-            try? line.write(to: url, atomically: true, encoding: .utf8)
+        let now = Date()
+        queue.async {
+            let line = "\(formatter.string(from: now))  \(message)\n"
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile()
+                h.write(Data(line.utf8))
+                try? h.close()
+            } else {
+                try? line.write(to: url, atomically: true, encoding: .utf8)
+            }
         }
     }
 }

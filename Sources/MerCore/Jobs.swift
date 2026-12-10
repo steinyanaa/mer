@@ -97,8 +97,13 @@ public final class JobCenter: ObservableObject {
                 }
                 job.outputs = outputs
                 if trashOriginals {
-                    for url in inputs where !outputs.contains(url) {
-                        try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                    let toTrash = inputs.filter { !outputs.contains($0) }
+                    if !toTrash.isEmpty {
+                        await Task.detached(priority: .utility) {
+                            for url in toTrash {
+                                try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                            }
+                        }.value
                     }
                 }
                 job.state = .done
