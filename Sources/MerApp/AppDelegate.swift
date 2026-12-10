@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var mainWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var testWheelWorkItem: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
@@ -23,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Where did the system actually place the menu-bar icon? (off-screen = squeezed out of a crowded bar)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.logStatusItemPlacement() }
         _ = HUDController.shared
+        ActionRegistry.warmUp()
         if !CommandLine.arguments.contains("--demo-wheel") { DragWatcher.shared.start() }
 
         HotKey.register(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(cmdKey | optionKey)) { [weak self] in
@@ -185,11 +187,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func testWheel() {
         // Shows the wheel at the centre of the screen for a few seconds so the look can be checked without dragging.
+        testWheelWorkItem?.cancel()
         let f = (NSScreen.main ?? NSScreen.screens[0]).frame
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            WheelController.shared.show(files: [Bundle.main.bundleURL], layer: .file, at: NSPoint(x: f.midX, y: f.midY))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { WheelController.shared.hide() }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.testWheelWorkItem = nil
+                guard !DragWatcher.shared.isTracking else { return }
+                WheelController.shared.show(files: [Bundle.main.bundleURL], layer: .file, at: NSPoint(x: f.midX, y: f.midY))
+                WheelController.shared.scheduleHide(after: 6)
+            }
         }
+        testWheelWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
     @objc private func openLog() {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Mer/drag.log")

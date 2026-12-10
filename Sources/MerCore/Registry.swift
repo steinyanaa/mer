@@ -3,6 +3,13 @@ import Foundation
 public final class ActionRegistry: @unchecked Sendable {
     public static let shared = ActionRegistry()
 
+    /// Initializes the shared registry off the main thread so first UI access does not block.
+    public static func warmUp() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = ActionRegistry.shared
+        }
+    }
+
     private let lock = NSLock()
     private var _all: [MerAction] = []
 
