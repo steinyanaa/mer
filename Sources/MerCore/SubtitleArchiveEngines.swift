@@ -130,43 +130,65 @@ enum ArchiveEngine {
                     try FileManager.default.createSymbolicLink(at: tmp.appendingPathComponent(name), withDestinationURL: url)
                     names.append(name)
                 }
-                try await Shell.run("/usr/bin/zip", ["-r", "-X", "-q", out.path] + names, cwd: tmp)
+                let outPath = try standardizedAbsolutePath(out)
+                let safeNames = names.map(zipSafeEntryName)
+                try await Shell.run("/usr/bin/zip", ["-r", "-X", "-q", outPath, "--"] + safeNames, cwd: tmp)
                 ZipFix.markUTF8Names(out)
                 return [out]
             }))
         return list
     }
 
+    private static func zipSafeEntryName(_ name: String) -> String {
+        name.hasPrefix("-") ? "./\(name)" : name
+    }
+
+    private static func standardizedAbsolutePath(_ url: URL) throws -> String {
+        let standardized = url.standardizedFileURL
+        guard standardized.isFileURL, standardized.path.hasPrefix("/") else {
+            throw MerError.failed("Archive path must be an absolute file path: \(url.path)")
+        }
+        return standardized.path
+    }
+
     static func extract(_ archive: URL, into dir: URL) async throws {
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let archiveURL = archive.standardizedFileURL
+        let dirURL = dir.standardizedFileURL
+        let archivePath = try standardizedAbsolutePath(archiveURL)
+        let dirPath = try standardizedAbsolutePath(dirURL)
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
         do {
-            if archive.fullExt == "zip" {
-                try await Shell.run("/usr/bin/ditto", ["-x", "-k", archive.path, dir.path])
+            if archiveURL.fullExt == "zip" {
+                try await Shell.run("/usr/bin/ditto", ["-x", "-k", "--", archivePath, dirPath])
             } else {
-                try await Shell.run("/usr/bin/tar", ["-xf", archive.path, "-C", dir.path])
+                try await Shell.run("/usr/bin/tar", ["-xf", archivePath, "-C", dirPath, "--"])
             }
         } catch {
-            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: dirURL)
             throw error
         }
         // Plain .gz/.bz2/.xz hold a single file; tar -xf cannot unpack those to a directory.
-        if (try? FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty) == true,
-           ["gz", "bz2", "xz"].contains(archive.fullExt) {
-            let tool = ["gz": "/usr/bin/gunzip", "bz2": "/usr/bin/bunzip2", "xz": "/usr/bin/unxz"][archive.fullExt]!
-            let out = dir.appendingPathComponent(archive.baseName)
-            try await Shell.run("/bin/sh", ["-c", "\"$0\" -c \"$1\" > \"$2\"", tool, archive.path, out.path])
+        if (try? FileManager.default.contentsOfDirectory(atPath: dirPath).isEmpty) == true,
+           ["gz", "bz2", "xz"].contains(archiveURL.fullExt) {
+            let tool = ["gz": "/usr/bin/gunzip", "bz2": "/usr/bin/bunzip2", "xz": "/usr/bin/unxz"][archiveURL.fullExt]!
+            let out = dirURL.appendingPathComponent(archiveURL.baseName)
+            let outPath = try standardizedAbsolutePath(out)
+            try await Shell.run("/bin/sh", ["-c", "\"$0\" -c -- \"$1\" > \"$2\"", tool, archivePath, outPath])
         }
     }
 
     static func pack(_ source: URL, to out: URL, ext: String) async throws {
-        let parent = source.deletingLastPathComponent()
-        let name = source.lastPathComponent
+        let src = source.standardizedFileURL
+        let parent = src.deletingLastPathComponent()
+        let parentPath = try standardizedAbsolutePath(parent)
+        let outPath = try standardizedAbsolutePath(out)
+        let name = src.lastPathComponent
         switch ext {
         case "zip":
-            try await Shell.run("/usr/bin/zip", ["-r", "-X", "-q", out.path, name], cwd: parent)
+            try await Shell.run("/usr/bin/zip", ["-r", "-X", "-q", outPath, "--", zipSafeEntryName(name)], cwd: parent)
             ZipFix.markUTF8Names(out)
-        case "tar.gz": try await Shell.run("/usr/bin/tar", ["-czf", out.path, "-C", parent.path, name])
-        case "tar": try await Shell.run("/usr/bin/tar", ["-cf", out.path, "-C", parent.path, name])
+        case "tar.gz": try await Shell.run("/usr/bin/tar", ["-czf", outPath, "-C", parentPath, "--", name])
+        case "tar": try await Shell.run("/usr/bin/tar", ["-cf", outPath, "-C", parentPath, "--", name])
         default: throw MerError.unsupported(ext)
         }
     }
