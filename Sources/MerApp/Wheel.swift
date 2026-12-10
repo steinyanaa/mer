@@ -57,7 +57,10 @@ struct SectorShape: Shape {
 
 struct WheelGlassView: View {
     @ObservedObject var model: WheelGlassModel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     private let d: CGFloat = (WheelView.outerRadius + 6) * 2
+    private var simplifiedGlass: Bool { reduceTransparency || contrast == .increased }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -109,8 +112,8 @@ struct WheelGlassView: View {
         }
         .frame(width: d, height: d)
         .glassShape(shape, tint: hovered ? Theme.accent.opacity(0.55) : nil, interactive: true, clear: true)
-        .overlay { sheen(shape, hovered: hovered) }
-        .overlay { rim(shape, hovered: hovered) }
+        .overlay { if !simplifiedGlass { sheen(shape, hovered: hovered) } }
+        .overlay { if !simplifiedGlass { rim(shape, hovered: hovered) } }
         .background { shape.fill(Color.black.opacity(hovered ? 0.14 : 0.08)).blur(radius: 10).offset(y: 8) }
         .animation(.easeOut(duration: 0.16), value: hovered)
     }
@@ -145,8 +148,8 @@ struct WheelGlassView: View {
         }
         .frame(width: WheelView.innerRadius * 2 - 6, height: WheelView.innerRadius * 2 - 6)
         .glassShape(Circle(), tint: Theme.accent.opacity(0.30), clear: true)
-        .overlay { sheen(Circle(), hovered: false) }
-        .overlay { rim(Circle(), hovered: false) }
+        .overlay { if !simplifiedGlass { sheen(Circle(), hovered: false) } }
+        .overlay { if !simplifiedGlass { rim(Circle(), hovered: false) } }
         .background { Circle().fill(Color.black.opacity(0.10)).blur(radius: 9).offset(y: 6) }
     }
 }
