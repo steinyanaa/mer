@@ -16,7 +16,7 @@ struct WheelItem {
 // MARK: - Glass model & view
 
 final class WheelGlassModel: ObservableObject {
-    struct Entry: Identifiable { let id: Int; let title: String; let symbol: String }
+    struct Entry: Identifiable, Equatable { let id: Int; let title: String; let symbol: String }
     @Published var entries: [Entry] = []
     @Published var hover: Int?
     @Published var layerTitle = Loc.t("Convert")
@@ -27,6 +27,38 @@ final class WheelGlassModel: ObservableObject {
     @Published var shown = false
 }
 
+private enum SectorShapeCache {
+    struct Key: Hashable {
+        let index: Int
+        let count: Int
+        let inner: CGFloat
+        let outer: CGFloat
+        let gap: CGFloat
+        let rounding: CGFloat
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var paths: [Key: Path] = [:]
+
+    static func path(for key: Key, builder: () -> Path) -> Path {
+        lock.lock()
+        if let hit = paths[key] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        let built = builder()
+        lock.lock()
+        if paths.count >= 256 { paths.removeAll(keepingCapacity: true) }
+        paths[key] = built
+        lock.unlock()
+        return built
+    }
+}
+
 /// One petal of the ring: constant-width gaps between neighbours and softly rounded corners.
 struct SectorShape: Shape {
     let index: Int, count: Int
@@ -35,23 +67,107 @@ struct SectorShape: Shape {
     var rounding: CGFloat = 11
 
     func path(in rect: CGRect) -> Path {
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        let step = 360.0 / Double(max(count, 1))
-        let r0 = inner + rounding, r1 = outer - rounding
-        let h = Double(count > 1 ? gap / 2 + rounding : 0)          // perpendicular offset of each side edge
-        // an edge offset by h from the radial line meets a circle of radius R at angle asin(h / R) from it
-        func inset(_ r: CGFloat) -> Double { asin(min(h / Double(r), 0.99)) * 180 / .pi }
-        let s0 = -90 + Double(index) * step, s1 = s0 + step
-        func pt(_ r: CGFloat, _ deg: Double) -> CGPoint {
-            CGPoint(x: c.x + r * CGFloat(cos(deg * .pi / 180)), y: c.y + r * CGFloat(sin(deg * .pi / 180)))
+        let key = SectorShapeCache.Key(
+            index: index, count: count, inner: inner, outer: outer,
+            gap: gap, rounding: rounding, width: rect.width, height: rect.height
+        )
+        let base = SectorShapeCache.path(for: key) {
+            let c = CGPoint(x: rect.width / 2, y: rect.height / 2)
+            let step = 360.0 / Double(max(count, 1))
+            let r0 = inner + rounding, r1 = outer - rounding
+            let h = Double(count > 1 ? gap / 2 + rounding : 0)          // perpendicular offset of each side edge
+            // an edge offset by h from the radial line meets a circle of radius R at angle asin(h / R) from it
+            func inset(_ r: CGFloat) -> Double { asin(min(h / Double(r), 0.99)) * 180 / .pi }
+            let s0 = -90 + Double(index) * step, s1 = s0 + step
+            func pt(_ r: CGFloat, _ deg: Double) -> CGPoint {
+                CGPoint(x: c.x + r * CGFloat(cos(deg * .pi / 180)), y: c.y + r * CGFloat(sin(deg * .pi / 180)))
+            }
+            var p = Path()
+            p.addArc(center: c, radius: r1, startAngle: .degrees(s0 + inset(r1)), endAngle: .degrees(s1 - inset(r1)), clockwise: false)
+            p.addLine(to: pt(r0, s1 - inset(r0)))
+            p.addArc(center: c, radius: r0, startAngle: .degrees(s1 - inset(r0)), endAngle: .degrees(s0 + inset(r0)), clockwise: true)
+            p.closeSubpath()
+            let rim = p.strokedPath(StrokeStyle(lineWidth: rounding * 2, lineCap: .round, lineJoin: .round))
+            return p.union(rim)
         }
-        var p = Path()
-        p.addArc(center: c, radius: r1, startAngle: .degrees(s0 + inset(r1)), endAngle: .degrees(s1 - inset(r1)), clockwise: false)
-        p.addLine(to: pt(r0, s1 - inset(r0)))
-        p.addArc(center: c, radius: r0, startAngle: .degrees(s1 - inset(r0)), endAngle: .degrees(s0 + inset(r0)), clockwise: true)
-        p.closeSubpath()
-        let rim = p.strokedPath(StrokeStyle(lineWidth: rounding * 2, lineCap: .round, lineJoin: .round))
-        return p.union(rim)
+        if rect.origin == .zero { return base }
+        return base.offsetBy(dx: rect.origin.x, dy: rect.origin.y)
+    }
+}
+
+/// Thick-glass reflection: a soft diagonal highlight across the upper half and a faint caustic along the bottom.
+private func glassSheen<S: Shape>(_ shape: S, hovered: Bool) -> some View {
+    shape.fill(LinearGradient(stops: [.init(color: .white.opacity(hovered ? 0.55 : 0.34), location: 0),
+                                      .init(color: .white.opacity(0.06), location: 0.42),
+                                      .init(color: .clear, location: 0.62),
+                                      .init(color: .white.opacity(0.16), location: 1)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing))
+        .allowsHitTesting(false)
+}
+
+/// Specular rim: bright on the upper-left edge, fading across, with a faint return light bottom-right.
+private func glassRim<S: Shape>(_ shape: S, hovered: Bool) -> some View {
+    shape.stroke(
+        LinearGradient(stops: [.init(color: .white.opacity(hovered ? 0.95 : 0.75), location: 0),
+                               .init(color: .white.opacity(0.08), location: 0.45),
+                               .init(color: .white.opacity(0.35), location: 1)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing),
+        lineWidth: 1.6)
+}
+
+private struct WheelSectorView: View, Equatable {
+    let entry: WheelGlassModel.Entry
+    let count: Int
+    let diameter: CGFloat
+    let hovered: Bool
+
+    var body: some View {
+        let step = 360.0 / Double(max(count, 1))
+        let mid = (-90 + (Double(entry.id) + 0.5) * step) * .pi / 180
+        let r = (WheelView.outerRadius + WheelView.innerRadius) / 2 + 4
+        let c = diameter / 2
+        let shape = SectorShape(index: entry.id, count: count, inner: WheelView.innerRadius + 4, outer: WheelView.outerRadius + 4)
+        ZStack {
+            VStack(spacing: 3) {
+                Image(systemName: entry.symbol).font(.system(size: hovered ? 22 : 20, weight: .medium))
+                    .symbolRenderingMode(.hierarchical)
+                Text(entry.title).font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .lineLimit(2).multilineTextAlignment(.center).frame(width: count >= 9 ? 74 : 92)
+            }
+            .foregroundStyle(Color.primary)
+            .position(x: c + cos(mid) * r, y: c + sin(mid) * r)
+        }
+        .frame(width: diameter, height: diameter)
+        .glassShape(shape, tint: hovered ? Theme.accent.opacity(0.55) : nil, interactive: true, clear: true)
+        .overlay { glassSheen(shape, hovered: hovered) }
+        .overlay { glassRim(shape, hovered: hovered) }
+        .background { shape.fill(Color.black.opacity(hovered ? 0.14 : 0.08)).blur(radius: 10).offset(y: 8) }
+        .animation(.easeOut(duration: 0.16), value: hovered)
+    }
+}
+
+private struct WheelCoreView: View, Equatable {
+    let fileIcon: NSImage?
+    let layerTitle: String
+    let fileLabel: String
+
+    static func == (lhs: WheelCoreView, rhs: WheelCoreView) -> Bool {
+        lhs.fileIcon === rhs.fileIcon && lhs.layerTitle == rhs.layerTitle && lhs.fileLabel == rhs.fileLabel
+    }
+
+    var body: some View {
+        VStack(spacing: 2) {
+            if let icon = fileIcon { Image(nsImage: icon).resizable().frame(width: 46, height: 46) }
+            Text(layerTitle.uppercased()).font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.accentDeep).padding(.top, 2)
+            Text(fileLabel).font(.system(size: 10, design: .rounded)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).frame(width: WheelView.innerRadius * 1.6)
+        }
+        .frame(width: WheelView.innerRadius * 2 - 6, height: WheelView.innerRadius * 2 - 6)
+        .glassShape(Circle(), tint: Theme.accent.opacity(0.30), clear: true)
+        .overlay { glassSheen(Circle(), hovered: false) }
+        .overlay { glassRim(Circle(), hovered: false) }
+        .background { Circle().fill(Color.black.opacity(0.10)).blur(radius: 9).offset(y: 6) }
     }
 }
 
@@ -63,8 +179,12 @@ struct WheelGlassView: View {
         ZStack(alignment: .topLeading) {
             GlassGroup(spacing: 0) {
                 ZStack {
-                    ForEach(model.entries) { e in sector(e) }
-                    core
+                    ForEach(model.entries) { e in
+                        WheelSectorView(entry: e, count: model.entries.count, diameter: d, hovered: model.hover == e.id)
+                            .equatable()
+                    }
+                    WheelCoreView(fileIcon: model.fileIcon, layerTitle: model.layerTitle, fileLabel: model.fileLabel)
+                        .equatable()
                 }
                 .frame(width: d, height: d)
             }
@@ -87,67 +207,6 @@ struct WheelGlassView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.72), value: model.shown)
         .allowsHitTesting(false)
         .environment(\.controlActiveState, .key)      // non-key panels get a flatter, more frosted glass
-    }
-
-    private func sector(_ e: WheelGlassModel.Entry) -> some View {
-        let n = model.entries.count
-        let hovered = model.hover == e.id
-        let step = 360.0 / Double(n)
-        let mid = (-90 + (Double(e.id) + 0.5) * step) * .pi / 180
-        let r = (WheelView.outerRadius + WheelView.innerRadius) / 2 + 4
-        let c = d / 2
-        let shape = SectorShape(index: e.id, count: n, inner: WheelView.innerRadius + 4, outer: WheelView.outerRadius + 4)
-        return ZStack {
-            VStack(spacing: 3) {
-                Image(systemName: e.symbol).font(.system(size: hovered ? 22 : 20, weight: .medium))
-                    .symbolRenderingMode(.hierarchical)
-                Text(e.title).font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .lineLimit(2).multilineTextAlignment(.center).frame(width: n >= 9 ? 74 : 92)
-            }
-            .foregroundStyle(Color.primary)
-            .position(x: c + cos(mid) * r, y: c + sin(mid) * r)
-        }
-        .frame(width: d, height: d)
-        .glassShape(shape, tint: hovered ? Theme.accent.opacity(0.55) : nil, interactive: true, clear: true)
-        .overlay { sheen(shape, hovered: hovered) }
-        .overlay { rim(shape, hovered: hovered) }
-        .background { shape.fill(Color.black.opacity(hovered ? 0.14 : 0.08)).blur(radius: 10).offset(y: 8) }
-        .animation(.easeOut(duration: 0.16), value: hovered)
-    }
-
-    /// Thick-glass reflection: a soft diagonal highlight across the upper half and a faint caustic along the bottom.
-    private func sheen<S: Shape>(_ shape: S, hovered: Bool) -> some View {
-        shape.fill(LinearGradient(stops: [.init(color: .white.opacity(hovered ? 0.55 : 0.34), location: 0),
-                                          .init(color: .white.opacity(0.06), location: 0.42),
-                                          .init(color: .clear, location: 0.62),
-                                          .init(color: .white.opacity(0.16), location: 1)],
-                                  startPoint: .topLeading, endPoint: .bottomTrailing))
-            .allowsHitTesting(false)
-    }
-
-    /// Specular rim: bright on the upper-left edge, fading across, with a faint return light bottom-right.
-    private func rim<S: Shape>(_ shape: S, hovered: Bool) -> some View {
-        shape.stroke(
-            LinearGradient(stops: [.init(color: .white.opacity(hovered ? 0.95 : 0.75), location: 0),
-                                   .init(color: .white.opacity(0.08), location: 0.45),
-                                   .init(color: .white.opacity(0.35), location: 1)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing),
-            lineWidth: 1.6)
-    }
-
-    private var core: some View {
-        VStack(spacing: 2) {
-            if let icon = model.fileIcon { Image(nsImage: icon).resizable().frame(width: 46, height: 46) }
-            Text(model.layerTitle.uppercased()).font(.system(size: 10, weight: .bold, design: .rounded))
-                .foregroundStyle(Theme.accentDeep).padding(.top, 2)
-            Text(model.fileLabel).font(.system(size: 10, design: .rounded)).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle).frame(width: WheelView.innerRadius * 1.6)
-        }
-        .frame(width: WheelView.innerRadius * 2 - 6, height: WheelView.innerRadius * 2 - 6)
-        .glassShape(Circle(), tint: Theme.accent.opacity(0.30), clear: true)
-        .overlay { sheen(Circle(), hovered: false) }
-        .overlay { rim(Circle(), hovered: false) }
-        .background { Circle().fill(Color.black.opacity(0.10)).blur(radius: 9).offset(y: 6) }
     }
 }
 
@@ -264,6 +323,15 @@ final class WheelController {
     private var layer: WheelLayer = .convert
     private var all: [WheelItem] = []
     private var page = 0
+    private var sessionID: UInt64 = 0
+    private var showWorkItem: DispatchWorkItem?
+    private var hideWorkItem: DispatchWorkItem?
+    private var orderOutWorkItem: DispatchWorkItem?
+    private let iconCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 128
+        return c
+    }()
 
     private init() {
         panel = GlassPanel(contentRect: NSRect(origin: .zero, size: WheelView.size),
@@ -292,6 +360,11 @@ final class WheelController {
     }
 
     func show(files: [URL], layer: WheelLayer, at mouse: NSPoint) {
+        guard !files.isEmpty else { return }
+        sessionID &+= 1
+        let currentSession = sessionID
+        cancelPendingTimers()
+
         self.files = files
         var origin = NSPoint(x: mouse.x - 220, y: mouse.y - 270)
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
@@ -301,7 +374,7 @@ final class WheelController {
         }
         panel.setFrameOrigin(origin)
 
-        model.fileIcon = NSWorkspace.shared.icon(forFile: files[0].path)
+        loadFileIcon(for: files[0], sessionID: currentSession)
         model.fileLabel = files.count == 1 ? files[0].lastPathComponent : Loc.f("%d files", files.count)
         setLayer(layer)
 
@@ -310,8 +383,58 @@ final class WheelController {
             panel.orderFrontRegardless()
             panel.makeKey()
             isVisible = true
-            DispatchQueue.main.async { self.model.shown = true }
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.sessionID == currentSession, self.isVisible else { return }
+                    self.model.shown = true
+                }
+            }
+            showWorkItem = work
+            DispatchQueue.main.async(execute: work)
+        } else {
+            model.shown = true
         }
+    }
+
+    private func loadFileIcon(for url: URL, sessionID currentSession: UInt64) {
+        let path = url.path
+        let ext = url.pathExtension.lowercased()
+        let keyString = "\(ext)|\(path)"
+        if let cached = iconCache.object(forKey: keyString as NSString) {
+            model.fileIcon = cached
+            return
+        }
+        model.fileIcon = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let icon = NSWorkspace.shared.icon(forFile: path)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.iconCache.setObject(icon, forKey: keyString as NSString)
+                    guard self.sessionID == currentSession else { return }
+                    self.model.fileIcon = icon
+                }
+            }
+        }
+    }
+
+    private func cancelPendingTimers() {
+        showWorkItem?.cancel(); showWorkItem = nil
+        hideWorkItem?.cancel(); hideWorkItem = nil
+        orderOutWorkItem?.cancel(); orderOutWorkItem = nil
+    }
+
+    func scheduleHide(after delay: TimeInterval) {
+        hideWorkItem?.cancel()
+        let currentSession = sessionID
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.sessionID == currentSession else { return }
+                self.hide()
+            }
+        }
+        hideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func setLayer(_ newLayer: WheelLayer) {
@@ -362,13 +485,21 @@ final class WheelController {
     func debugHover(_ i: Int?) { view.debugHover(i) }
 
     func hide() {
+        hideWorkItem?.cancel(); hideWorkItem = nil
+        showWorkItem?.cancel(); showWorkItem = nil
         guard isVisible else { return }
         isVisible = false
         model.shown = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, !self.isVisible else { return }
-            self.panel.orderOut(nil)
+        orderOutWorkItem?.cancel()
+        let currentSession = sessionID
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.sessionID == currentSession, !self.isVisible else { return }
+                self.panel.orderOut(nil)
+            }
         }
+        orderOutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
     }
 
     private func handle(_ item: WheelItem) {
@@ -389,6 +520,7 @@ final class WheelController {
 
 /// Appends to ~/Library/Logs/Mer/drag.log so drag-detection problems can be diagnosed without a debugger.
 enum DragLog {
+    private static let queue = DispatchQueue(label: "mer.draglog", qos: .utility)
     private static let url: URL = {
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Mer", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -399,11 +531,14 @@ enum DragLog {
     }()
 
     static func write(_ message: String) {
-        let line = "\(formatter.string(from: Date()))  \(message)\n"
-        if let h = try? FileHandle(forWritingTo: url) {
-            h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
-        } else {
-            try? line.write(to: url, atomically: true, encoding: .utf8)
+        let timestamp = Date()
+        queue.async {
+            let line = "\(formatter.string(from: timestamp))  \(message)\n"
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
+            } else {
+                try? line.write(to: url, atomically: true, encoding: .utf8)
+            }
         }
     }
 }
@@ -415,9 +550,12 @@ final class DragWatcher {
     static let shared = DragWatcher()
 
     private var monitors: [Any] = []
+    private var trackingMonitors: [Any] = []
     private var downCount = 0
-    private var tracking = false
-    private var timer: Timer?
+    private(set) var isTracking = false
+    private var mouseDownActive = false
+    private var dragEventsThisPress = 0
+    private var lastDragCheckTime: TimeInterval = 0
     private var urls: [URL] = []
     private var currentLayer: WheelLayer?
     private var sawDragThisPress = false
@@ -428,7 +566,13 @@ final class DragWatcher {
         DragLog.write("watcher start — wheelEnabled=\(s.wheelEnabled) keys: convert=\(s.convertKey.rawValue) tool=\(s.toolKey.rawValue) file=\(s.fileKey.rawValue)")
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
         if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] e in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(e.type) } }
+            let type = e.type
+            let timestamp = e.timestamp
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.handle(type, timestamp: timestamp) }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(type, timestamp: timestamp) } }
+            }
         }) { monitors.append(m); DragLog.write("global monitor installed") }
         else { DragLog.write("global monitor FAILED to install") }
     }
@@ -436,17 +580,30 @@ final class DragWatcher {
     func stop() {
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
+        mouseDownActive = false
         endTracking()
     }
 
-    private func handle(_ type: NSEvent.EventType) {
-        guard AppSettings.shared.wheelEnabled else { return }
+    private func handle(_ type: NSEvent.EventType, timestamp: TimeInterval) {
+        guard AppSettings.shared.wheelEnabled else {
+            if isTracking { endTracking() }
+            return
+        }
         switch type {
         case .leftMouseDown:
+            if isTracking { endTracking() }
+            mouseDownActive = true
             downCount = NSPasteboard(name: .drag).changeCount
             sawDragThisPress = false
+            dragEventsThisPress = 0
+            lastDragCheckTime = 0
         case .leftMouseDragged:
-            guard !tracking else { return }
+            guard mouseDownActive, !isTracking else { return }
+            dragEventsThisPress += 1
+            // Check immediately on the first few drag events for instant Finder detection,
+            // then throttle pasteboard IPC during long non-file drags.
+            if dragEventsThisPress > 3, timestamp - lastDragCheckTime < 0.1 { return }
+            lastDragCheckTime = timestamp
             let pb = NSPasteboard(name: .drag)
             if !sawDragThisPress {
                 sawDragThisPress = true
@@ -460,33 +617,96 @@ final class DragWatcher {
             urls = found
             beginTracking()
         case .leftMouseUp:
-            endTracking()
+            mouseDownActive = false
+            if isTracking { endTracking() }
         default: break
         }
     }
 
     private func beginTracking() {
+        removeTrackingMonitors()
         DragLog.write("tracking drag of \(urls.count) file(s) — hold a modifier key to open the wheel")
-        tracking = true
-        timer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+        isTracking = true
+        installTrackingMonitors()
+        handleFlagsChanged(NSEvent.modifierFlags)
+    }
+
+    private func installTrackingMonitors() {
+        let globalMask: NSEvent.EventTypeMask = [.flagsChanged, .mouseMoved]
+        if let gm = NSEvent.addGlobalMonitorForEvents(matching: globalMask, handler: { [weak self] e in
+            let type = e.type
+            let flags = e.modifierFlags
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.handleTrackingEvent(type, flags: flags, keyCode: nil) }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleTrackingEvent(type, flags: flags, keyCode: nil) } }
+            }
+        }) {
+            trackingMonitors.append(gm)
         }
+
+        let localMask: NSEvent.EventTypeMask = [.flagsChanged, .leftMouseUp, .keyDown, .mouseMoved]
+        if let lm = NSEvent.addLocalMonitorForEvents(matching: localMask, handler: { [weak self] e in
+            let type = e.type
+            let flags = e.modifierFlags
+            let keyCode: UInt16? = type == .keyDown ? e.keyCode : nil
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.handleTrackingEvent(type, flags: flags, keyCode: keyCode) }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleTrackingEvent(type, flags: flags, keyCode: keyCode) } }
+            }
+            return e
+        }) {
+            trackingMonitors.append(lm)
+        }
+    }
+
+    private func removeTrackingMonitors() {
+        trackingMonitors.forEach(NSEvent.removeMonitor)
+        trackingMonitors.removeAll()
     }
 
     private func endTracking() {
-        tracking = false
+        removeTrackingMonitors()
+        guard isTracking else { return }
+        isTracking = false
         currentLayer = nil
-        timer?.invalidate(); timer = nil
         // Give performDragOperation a moment to read the hover state before hiding.
         if WheelController.shared.isVisible {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { WheelController.shared.hide() }
+            WheelController.shared.scheduleHide(after: 0.15)
         }
     }
 
-    private func tick() {
-        guard tracking else { return }
-        if NSEvent.pressedMouseButtons & 1 == 0 { endTracking(); return }
-        let wanted = AppSettings.shared.layer(for: NSEvent.modifierFlags)
+    private func handleTrackingEvent(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags, keyCode: UInt16?) {
+        guard isTracking else { return }
+        switch type {
+        case .flagsChanged:
+            handleFlagsChanged(flags)
+        case .leftMouseUp:
+            mouseDownActive = false
+            endTracking()
+        case .keyDown:
+            if keyCode == 53 { // Escape cancels drag
+                mouseDownActive = false
+                endTracking()
+            }
+        case .mouseMoved:
+            if NSEvent.pressedMouseButtons & 1 == 0 {
+                mouseDownActive = false
+                endTracking()
+            }
+        default: break
+        }
+    }
+
+    private func handleFlagsChanged(_ flags: NSEvent.ModifierFlags) {
+        guard isTracking else { return }
+        if NSEvent.pressedMouseButtons & 1 == 0 {
+            mouseDownActive = false
+            endTracking()
+            return
+        }
+        let wanted = AppSettings.shared.layer(for: flags)
         if let wanted, wanted != currentLayer {
             DragLog.write("modifier → layer \(wanted) (visible=\(WheelController.shared.isVisible))")
             currentLayer = wanted

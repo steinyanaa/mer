@@ -3,6 +3,13 @@ import Foundation
 public final class ActionRegistry: @unchecked Sendable {
     public static let shared = ActionRegistry()
 
+    /// Initializes the shared registry off the main thread so first UI access does not block.
+    public static func warmUp() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = ActionRegistry.shared
+        }
+    }
+
     private let lock = NSLock()
     private var _all: [MerAction] = []
 
@@ -42,11 +49,12 @@ public final class ActionRegistry: @unchecked Sendable {
     /// Actions applicable to the whole selection, ranked by usage then registration order.
     public func actions(for urls: [URL], kind: ActionKind? = nil, rankByUsage: Bool = true) -> [MerAction] {
         guard !urls.isEmpty else { return [] }
+        let metas = urls.map(FileMeta.init)
         let usage = rankByUsage ? UsageStats.counts() : [:]
         let candidates = all.enumerated().filter { _, a in
             if let kind, a.kind != kind { return false }
             if urls.count < a.minFiles { return false }
-            return urls.allSatisfy(a.accepts)
+            return metas.allSatisfy(a.acceptsMeta)
         }
         let ranked = candidates.sorted { l, r in
             let lu = usage[l.element.id, default: 0], ru = usage[r.element.id, default: 0]
@@ -89,7 +97,7 @@ public enum UsageStats {
 // MARK: - Helpers used by engines
 
 enum Accept {
-    static func ext(_ exts: Set<String>) -> @Sendable (URL) -> Bool {
-        { url in !url.isDirectory && exts.contains(url.fullExt) }
+    static func ext(_ exts: Set<String>) -> @Sendable (FileMeta) -> Bool {
+        { file in !file.isDirectory && exts.contains(file.fullExt) }
     }
 }

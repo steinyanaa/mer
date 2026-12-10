@@ -10,7 +10,7 @@ enum SubtitleEngine {
             MerAction(
                 id: "convert.subtitle.\(ext)", kind: .convert, title: ext.uppercased(), category: .subtitle,
                 symbol: "captions.bubble", engine: "Built-in",
-                accepts: { url in !url.isDirectory && inputExts.contains(url.fullExt) && url.fullExt != ext },
+                acceptsMeta: { file in !file.isDirectory && inputExts.contains(file.fullExt) && file.fullExt != ext },
                 work: { inputs, ctx in
                     let text = try readText(inputs[0])
                     let out = OutputNamer.url(for: inputs[0], ext: ext, policy: ctx.policy)
@@ -74,15 +74,15 @@ enum SubtitleEngine {
 
 enum ArchiveEngine {
     static let archiveExts: Set<String> = ["zip", "tar", "gz", "tgz", "tar.gz", "tar.bz2", "tbz2", "bz2", "tar.xz", "txz", "xz", "7z", "rar"]
-    static let isArchive: @Sendable (URL) -> Bool = { !$0.isDirectory && archiveExts.contains($0.fullExt) }
-    static let anything: @Sendable (URL) -> Bool = { _ in true }
+    static let isArchive: @Sendable (FileMeta) -> Bool = { !$0.isDirectory && archiveExts.contains($0.fullExt) }
+    static let anything: @Sendable (FileMeta) -> Bool = { _ in true }
 
     static func actions() -> [MerAction] {
         var list: [MerAction] = []
 
         list.append(MerAction(
             id: "tool.archive.extract", kind: .tool, title: "Extract", subtitle: "ZIP, TAR, GZ, BZ2, XZ, 7Z, RAR",
-            category: .archive, symbol: "archivebox", engine: "bsdtar", accepts: isArchive,
+            category: .archive, symbol: "archivebox", engine: "bsdtar", acceptsMeta: isArchive,
             work: { inputs, ctx in
                 let dir = OutputNamer.folder(for: inputs[0], policy: ctx.policy)
                 try await extract(inputs[0], into: dir)
@@ -94,7 +94,7 @@ enum ArchiveEngine {
             list.append(MerAction(
                 id: "convert.archive.\(ext)", kind: .convert, title: title, category: .archive,
                 symbol: "archivebox", engine: "bsdtar",
-                accepts: { url in isArchive(url) && url.fullExt != ext && !(ext == "tar.gz" && url.fullExt == "tgz") },
+                acceptsMeta: { file in isArchive(file) && file.fullExt != ext && !(ext == "tar.gz" && file.fullExt == "tgz") },
                 work: { inputs, ctx in
                     let tmp = try OutputNamer.makeTempDir()
                     defer { try? FileManager.default.removeItem(at: tmp) }
@@ -107,7 +107,7 @@ enum ArchiveEngine {
             // tool: any file/folder → archive
             list.append(MerAction(
                 id: "tool.archive.pack-\(ext)", kind: .tool, title: "Compress to \(title)", category: .archive,
-                symbol: "archivebox.fill", engine: "bsdtar", accepts: { url in !isArchive(url) },
+                symbol: "archivebox.fill", engine: "bsdtar", acceptsMeta: { file in !isArchive(file) },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: ext, policy: ctx.policy)
                     try await pack(inputs[0], to: out, ext: ext)
@@ -116,7 +116,7 @@ enum ArchiveEngine {
         }
         list.append(MerAction(
             id: "tool.archive.pack-together", kind: .tool, title: "Zip Together", category: .archive,
-            symbol: "archivebox.fill", engine: "zip", batch: true, minFiles: 2, accepts: anything,
+            symbol: "archivebox.fill", engine: "zip", batch: true, minFiles: 2, acceptsMeta: anything,
             work: { inputs, ctx in
                 let dir = inputs[0].deletingLastPathComponent()
                 let out = OutputNamer.unique(dir: ctx.policy.directory ?? dir, base: "Archive", ext: "zip")

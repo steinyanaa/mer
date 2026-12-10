@@ -47,10 +47,10 @@ enum ImageEngine {
             list.append(MerAction(
                 id: "convert.image.\(t.ext)", kind: .convert, title: t.title,
                 category: .image, symbol: "photo", engine: "ImageIO",
-                accepts: { url in
-                    !url.isDirectory && url.fullExt != t.ext && !(t.ext == "jpg" && url.fullExt == "jpeg")
-                        && inputExts.contains(url.fullExt)
-                        && !(url.fullExt == "ico" && t.ext == "ico") && !(url.fullExt == "icns" && t.ext == "icns")
+                acceptsMeta: { file in
+                    !file.isDirectory && file.fullExt != t.ext && !(t.ext == "jpg" && file.fullExt == "jpeg")
+                        && inputExts.contains(file.fullExt)
+                        && !(file.fullExt == "ico" && t.ext == "ico") && !(file.fullExt == "icns" && t.ext == "icns")
                 },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: t.ext, policy: ctx.policy)
@@ -62,7 +62,7 @@ enum ImageEngine {
         list.append(MerAction(
             id: "convert.image.pdf", kind: .convert, title: "PDF", category: .image,
             symbol: "doc.richtext", engine: "PDFKit",
-            accepts: Accept.ext(rasterExts),
+            acceptsMeta: Accept.ext(rasterExts),
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", policy: ctx.policy)
                 try imagesToPDF(inputs, out: out)
@@ -70,14 +70,14 @@ enum ImageEngine {
             }))
 
         // MARK: tools
-        let editable: @Sendable (URL) -> Bool = { rasterExts.contains($0.fullExt) && !$0.isDirectory }
+        let editable: @Sendable (FileMeta) -> Bool = { rasterExts.contains($0.fullExt) && !$0.isDirectory }
 
         list.append(tool("resize50", "Resize 50%", "arrow.down.right.and.arrow.up.left", editable, scale: 0.5) { $0 })
         list.append(MerAction(
             id: "tool.image.resize", kind: .tool, title: "Resize…", subtitle: "Longest side in pixels",
             category: .image, symbol: "arrow.up.left.and.arrow.down.right", engine: "ImageIO",
             params: [Param(key: "size", label: "Longest side (px)", kind: .number, defaultValue: "1920")],
-            accepts: editable,
+            acceptsMeta: editable,
             work: { inputs, ctx in
                 guard let px = Int(ctx.param("size", default: "1920")), px > 0 else {
                     throw MerError.failed("Size must be a positive number of pixels")
@@ -88,7 +88,7 @@ enum ImageEngine {
             id: "tool.image.compress", kind: .tool, title: "Compress", subtitle: "Smaller file, same dimensions",
             category: .image, symbol: "arrow.down.circle", engine: "ImageIO",
             params: [Param(key: "quality", label: "Quality (1–100)", kind: .number, defaultValue: "60")],
-            accepts: { ["jpg", "jpeg", "heic", "heif", "webp", "avif"].contains($0.fullExt) },
+            acceptsMeta: { ["jpg", "jpeg", "heic", "heif", "webp", "avif"].contains($0.fullExt) },
             work: { inputs, ctx in
                 guard let quality = Double(ctx.param("quality", default: "60")), quality > 0, quality <= 100 else {
                     throw MerError.failed("Quality must be a number from 1 to 100")
@@ -108,14 +108,14 @@ enum ImageEngine {
         list.append(MerAction(
             id: "tool.image.strip", kind: .tool, title: "Remove Metadata", subtitle: "EXIF, GPS and camera info",
             category: .image, symbol: "eye.slash", engine: "ImageIO",
-            accepts: editable,
+            acceptsMeta: editable,
             work: { inputs, ctx in
                 [try edit(inputs[0], suffix: " (clean)", policy: ctx.policy, strip: true) { $0 }]
             }))
         list.append(MerAction(
             id: "tool.image.combine-pdf", kind: .tool, title: "Combine into One PDF",
             category: .image, symbol: "doc.on.doc", engine: "PDFKit", batch: true, minFiles: 2,
-            accepts: Accept.ext(rasterExts),
+            acceptsMeta: Accept.ext(rasterExts),
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (combined)", policy: ctx.policy)
                 try imagesToPDF(inputs, out: out)
@@ -125,12 +125,12 @@ enum ImageEngine {
     }
 
     private static func tool(_ key: String, _ title: String, _ symbol: String,
-                             _ accepts: @escaping @Sendable (URL) -> Bool,
+                             _ accepts: @escaping @Sendable (FileMeta) -> Bool,
                              scale: Double? = nil,
                              _ op: @escaping @Sendable (CGImage) -> CGImage) -> MerAction {
         MerAction(
             id: "tool.image.\(key)", kind: .tool, title: title, category: .image,
-            symbol: symbol, engine: "ImageIO", accepts: accepts,
+            symbol: symbol, engine: "ImageIO", acceptsMeta: accepts,
             work: { inputs, ctx in
                 [try edit(inputs[0], suffix: " (\(title.lowercased()))", policy: ctx.policy, scale: scale, op: op)]
             })
