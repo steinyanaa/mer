@@ -64,7 +64,7 @@ enum DocumentEngine {
             } else {
                 let md = try String(contentsOf: input, encoding: .utf8)
                 let html = tmp.appendingPathComponent("source.html"), rtf = tmp.appendingPathComponent("source.rtf")
-                try MarkdownRenderer.html(md, title: input.baseName).write(to: html, atomically: true, encoding: .utf8)
+                try MarkdownRenderer.html(md, title: input.baseName, allowImages: false).write(to: html, atomically: true, encoding: .utf8)
                 try await textutil(html, format: "rtf", to: rtf)
                 attributed = try NSAttributedString(url: rtf, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
             }
@@ -76,7 +76,7 @@ enum DocumentEngine {
         var source = input
         if markdownInputs.contains(input.fullExt) {
             let md = try String(contentsOf: input, encoding: .utf8)
-            let html = MarkdownRenderer.html(md, title: input.baseName)
+            let html = MarkdownRenderer.html(md, title: input.baseName, allowImages: ext == "html")
             source = tmp.appendingPathComponent("source.html")
             try html.write(to: source, atomically: true, encoding: .utf8)
         }
@@ -154,7 +154,10 @@ enum TextPDF {
 // MARK: - Minimal Markdown → HTML
 
 enum MarkdownRenderer {
-    static func html(_ source: String, title: String) -> String {
+    private static let allowedLinkSchemes: Set<String> = ["http", "https", "mailto"]
+    private static let allowedImageSchemes: Set<String> = ["http", "https"]
+
+    static func html(_ source: String, title: String, allowImages: Bool = true) -> String {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var out: [String] = []
         var paragraph: [String] = []
@@ -163,7 +166,7 @@ enum MarkdownRenderer {
         var code: [String] = []
 
         func flushParagraph() {
-            if !paragraph.isEmpty { out.append("<p>\(inline(paragraph.joined(separator: " ")))</p>"); paragraph = [] }
+            if !paragraph.isEmpty { out.append("<p>\(inline(paragraph.joined(separator: " "), allowImages: allowImages))</p>"); paragraph = [] }
         }
         func closeList() {
             if let k = listKind { out.append("</\(k)>"); listKind = nil }
@@ -184,19 +187,19 @@ enum MarkdownRenderer {
 
             if let m = line.firstMatch(#"^(#{1,6})\s+(.*)$"#) {
                 flushParagraph(); closeList()
-                out.append("<h\(m[1].count)>\(inline(m[2]))</h\(m[1].count)>")
+                out.append("<h\(m[1].count)>\(inline(m[2], allowImages: allowImages))</h\(m[1].count)>")
             } else if line.firstMatch(#"^(\*{3,}|-{3,}|_{3,})$"#) != nil {
                 flushParagraph(); closeList(); out.append("<hr/>")
             } else if let m = line.firstMatch(#"^>\s?(.*)$"#) {
-                flushParagraph(); closeList(); out.append("<blockquote>\(inline(m[1]))</blockquote>")
+                flushParagraph(); closeList(); out.append("<blockquote>\(inline(m[1], allowImages: allowImages))</blockquote>")
             } else if let m = line.firstMatch(#"^[-*+]\s+(.*)$"#) {
                 flushParagraph()
                 if listKind != "ul" { closeList(); out.append("<ul>"); listKind = "ul" }
-                out.append("<li>\(inline(m[1]))</li>")
+                out.append("<li>\(inline(m[1], allowImages: allowImages))</li>")
             } else if let m = line.firstMatch(#"^\d+[.)]\s+(.*)$"#) {
                 flushParagraph()
                 if listKind != "ol" { closeList(); out.append("<ol>"); listKind = "ol" }
-                out.append("<li>\(inline(m[1]))</li>")
+                out.append("<li>\(inline(m[1], allowImages: allowImages))</li>")
             } else {
                 closeList(); paragraph.append(line)
             }
@@ -221,13 +224,54 @@ enum MarkdownRenderer {
         s.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-    static func inline(_ text: String) -> String {
+    /// Validates a Markdown link/image URL (already HTML-escaped by `escape(_:)`) against an
+    /// allowlist of URL schemes, allowing scheme-less relative paths and fragments.
+    /// Returns the cleaned URL string if safe, or `nil` if disallowed.
+    static func sanitizedURL(_ raw: String, allowedSchemes: Set<String>) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+        let cleaned = String(trimmed.unicodeScalars.filter { scalar in
+            !(scalar.value < 0x20 || scalar.value == 0x7F)
+        })
+        guard !cleaned.isEmpty else { return nil }
+
+        // Reject protocol-relative URLs (e.g. //evil.example/...) and backslash variants.
+        if cleaned.hasPrefix("//") || cleaned.hasPrefix("\\\\")
+            || cleaned.hasPrefix("/\\") || cleaned.hasPrefix("\\/") {
+            return nil
+        }
+
+        // Per RFC 3986, any colon before the first '/', '?', or '#' indicates a scheme.
+        let prefixEnd = cleaned.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? cleaned.endIndex
+        let prefix = cleaned[..<prefixEnd]
+        if let colon = prefix.firstIndex(of: ":") {
+            let scheme = String(prefix[..<colon]).lowercased()
+            return allowedSchemes.contains(scheme) ? cleaned : nil
+        }
+
+        return cleaned
+    }
+
+    static func inline(_ text: String, allowImages: Bool = true) -> String {
         var s = escape(text)
+        s = replaceMatches(s, pattern: #"!\[([^\]]*)\]\(((?:\([^()]*\)|[^()])+)\)"#) { groups in
+            let alt = groups[1]
+            guard allowImages, let url = sanitizedURL(groups[2], allowedSchemes: allowedImageSchemes) else {
+                return alt
+            }
+            return "<img alt=\"\(alt)\" src=\"\(url)\"/>"
+        }
+        s = replaceMatches(s, pattern: #"\[([^\]]+)\]\(((?:\([^()]*\)|[^()])+)\)"#) { groups in
+            let label = groups[1]
+            guard let url = sanitizedURL(groups[2], allowedSchemes: allowedLinkSchemes) else {
+                return label
+            }
+            return "<a href=\"\(url)\">\(label)</a>"
+        }
         let rules: [(String, String)] = [
-            (#"!\[([^\]]*)\]\(([^)]+)\)"#, "<img alt=\"$1\" src=\"$2\"/>"),
-            (#"\[([^\]]+)\]\(([^)]+)\)"#, "<a href=\"$2\">$1</a>"),
             (#"`([^`]+)`"#, "<code>$1</code>"),
             (#"\*\*([^*]+)\*\*"#, "<strong>$1</strong>"),
             (#"__([^_]+)__"#, "<strong>$1</strong>"),
@@ -239,6 +283,26 @@ enum MarkdownRenderer {
             s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
         }
         return s
+    }
+
+    private static func replaceMatches(_ text: String, pattern: String, transform: ([String]) -> String) -> String {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return text }
+        let matches = re.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard !matches.isEmpty else { return text }
+
+        var result = ""
+        var cursor = text.startIndex
+        for match in matches {
+            guard let fullRange = Range(match.range(at: 0), in: text) else { continue }
+            result.append(contentsOf: text[cursor..<fullRange.lowerBound])
+            let groups = (0..<match.numberOfRanges).map { i in
+                Range(match.range(at: i), in: text).map { String(text[$0]) } ?? ""
+            }
+            result.append(transform(groups))
+            cursor = fullRange.upperBound
+        }
+        result.append(contentsOf: text[cursor...])
+        return result
     }
 }
 
