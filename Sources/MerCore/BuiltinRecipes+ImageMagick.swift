@@ -1,5 +1,137 @@
 import Foundation
 
+/// Restrictive ImageMagick policy and explicit coder pinning helpers.
+/// Ensures every `magick` invocation runs under a locked-down `policy.xml` and decodes each file
+/// strictly with the coder matching its expected format.
+enum ImageMagickSecurity {
+    private static let policyLock = NSLock()
+
+    static let policyXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE policymap [
+          <!ELEMENT policymap (policy)*>
+          <!ATTLIST policymap xmlns CDATA #FIXED ''>
+          <!ELEMENT policy EMPTY>
+          <!ATTLIST policy xmlns CDATA #FIXED '' domain NMTOKEN #REQUIRED
+            name NMTOKEN #IMPLIED pattern CDATA #IMPLIED rights NMTOKEN #IMPLIED
+            stealth NMTOKEN #IMPLIED value CDATA #IMPLIED>
+        ]>
+        <policymap>
+          <policy domain="resource" name="memory" value="512MiB"/>
+          <policy domain="resource" name="map" value="1GiB"/>
+          <policy domain="resource" name="area" value="256MP"/>
+          <policy domain="resource" name="disk" value="1GiB"/>
+          <policy domain="resource" name="time" value="120"/>
+          <policy domain="path" rights="none" pattern="@*"/>
+          <policy domain="delegate" rights="none" pattern="https"/>
+          <policy domain="delegate" rights="none" pattern="http"/>
+          <policy domain="delegate" rights="none" pattern="ftp"/>
+          <policy domain="delegate" rights="none" pattern="curl"/>
+          <policy domain="delegate" rights="none" pattern="wget"/>
+          <policy domain="coder" rights="none" pattern="HTTPS"/>
+          <policy domain="coder" rights="none" pattern="HTTP"/>
+          <policy domain="coder" rights="none" pattern="FTP"/>
+          <policy domain="coder" rights="none" pattern="MVG"/>
+          <policy domain="coder" rights="none" pattern="MSL"/>
+          <policy domain="coder" rights="none" pattern="TEXT"/>
+          <policy domain="coder" rights="none" pattern="LABEL"/>
+          <policy domain="coder" rights="none" pattern="CAPTION"/>
+          <policy domain="coder" rights="none" pattern="EPHEMERAL"/>
+          <policy domain="coder" rights="none" pattern="URL"/>
+          <policy domain="coder" rights="none" pattern="INFO"/>
+          <policy domain="coder" rights="none" pattern="SHOW"/>
+          <policy domain="coder" rights="none" pattern="WIN"/>
+          <policy domain="coder" rights="none" pattern="XPS"/>
+          <policy domain="coder" rights="none" pattern="PATTERN"/>
+        </policymap>
+
+        """
+
+    /// Writes `policy.xml` once into a private directory under `baseDirectory` and returns that directory.
+    static func policyDirectory(baseDirectory: URL = Tooling.supportDirectory) throws -> URL {
+        policyLock.lock(); defer { policyLock.unlock() }
+        let dir = baseDirectory.appendingPathComponent("ImageMagick", isDirectory: true)
+        let file = dir.appendingPathComponent("policy.xml")
+        let fm = FileManager.default
+        if let existing = try? String(contentsOf: file, encoding: .utf8), existing == policyXML {
+            return dir
+        }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        try policyXML.write(to: file, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return dir
+    }
+
+    /// Environment overrides confining ImageMagick to Mer's restrictive `policy.xml`.
+    static func environment(baseDirectory: URL = Tooling.supportDirectory) throws -> [String: String] {
+        let dir = try policyDirectory(baseDirectory: baseDirectory)
+        return ["MAGICK_CONFIGURE_PATH": dir.path]
+    }
+
+    /// Maps an accepted input file to its explicit ImageMagick coder prefix (without trailing `:`).
+    /// Adobe Illustrator (`.ai`) files can be PDF-compatible or legacy EPS, so their header is inspected.
+    static func coder(for input: URL) throws -> String {
+        let ext = input.fullExt
+        switch ext {
+        case "png": return "png"
+        case "jpg", "jpeg": return "jpeg"
+        case "webp": return "webp"
+        case "ico": return "ico"
+        case "psd": return "psd"
+        case "xcf": return "xcf"
+        case "jxl": return "jxl"
+        case "svg": return "svg"
+        case "eps": return "eps"
+        case "ai": return illustratorCoder(for: input)
+        default:
+            throw MerError.unsupported("Unsupported ImageMagick input format: .\(ext)")
+        }
+    }
+
+    private static func illustratorCoder(for input: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: input) else { return "pdf" }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 1024), !header.isEmpty else { return "pdf" }
+        let pdfMagic = Data("%PDF-".utf8)
+        let psMagic = Data("%!PS-Adobe".utf8)
+        let dosEPSMagic = Data([0xC5, 0xD0, 0xD3, 0xC6])
+        if header.starts(with: pdfMagic) { return "pdf" }
+        if header.starts(with: psMagic) || header.starts(with: dosEPSMagic) { return "eps" }
+        if header.range(of: pdfMagic) != nil { return "pdf" }
+        return "pdf"
+    }
+
+    /// True if `path` contains syntax ImageMagick could misparse (`:`, `[`, `]`, `@`, or a filename starting with `-`).
+    static func needsStaging(path: String) -> Bool {
+        if (path as NSString).lastPathComponent.hasPrefix("-") { return true }
+        return path.contains { $0 == ":" || $0 == "[" || $0 == "]" || $0 == "@" }
+    }
+
+    /// Symlinks (or copies if symlink fails) an input whose path has special ImageMagick characters into `tempDir`.
+    static func stageInputIfNeeded(_ input: URL, tempDir: URL, index: Int = 0) throws -> URL {
+        guard needsStaging(path: input.path) else { return input }
+        let ext = input.fullExt
+        let cleanName = ext.isEmpty ? "input-\(index)" : "input-\(index).\(ext)"
+        let staged = tempDir.appendingPathComponent(cleanName)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
+        do {
+            try fm.createSymbolicLink(at: staged, withDestinationURL: input.standardizedFileURL)
+        } catch {
+            try fm.copyItem(at: input, to: staged)
+        }
+        return staged
+    }
+
+    /// Returns `<coder>:<safePath>` with explicit coder pinning and safe staging when needed.
+    static func pinnedInput(for input: URL, tempDir: URL, index: Int = 0) throws -> String {
+        let prefix = try coder(for: input)
+        let safeURL = try stageInputIfNeeded(input, tempDir: tempDir, index: index)
+        return "\(prefix):\(safeURL.path)"
+    }
+}
+
 /// ImageMagick recipes. Kept in their own file so each engine can be maintained independently.
 extension BuiltinRecipes {
     // MARK: ImageMagick
@@ -13,9 +145,11 @@ extension BuiltinRecipes {
         guard let tool = Tooling.find("magick") else { return false }
         magickProbeLock.lock(); defer { magickProbeLock.unlock() }
         if let probe = magickProbe, probe.path == tool { return probe.jxl }
+        guard let magickEnv = try? ImageMagickSecurity.environment() else { return false }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = ["-list", "format"]
+        p.environment = ProcessInfo.processInfo.environment.merging(magickEnv) { _, new in new }
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice

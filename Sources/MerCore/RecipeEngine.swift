@@ -73,7 +73,81 @@ enum RecipeEngine {
             work: { files, ctx in try await run(r, files: files, ctx: ctx) })
     }
 
-    static func run(_ r: Recipe, files: [URL], ctx: RunContext) async throws -> [URL] {
+    struct PreparedInvocation {
+        let args: [String]
+        let env: [String: String]?
+        let stagedOutput: URL?
+    }
+
+    static func prepareInvocation(_ r: Recipe,
+                                  tool: String,
+                                  files: [URL],
+                                  ctx: RunContext,
+                                  tempDir: URL,
+                                  finalOut: URL,
+                                  env: [String: String]? = nil,
+                                  supportDirectory: URL = Tooling.supportDirectory) throws -> PreparedInvocation {
+        let first = files[0]
+        let collect = r.collect ?? false
+        let isMagick = r.requires == "magick"
+
+        var mergedEnv: [String: String]? = env
+        if isMagick {
+            let magickEnv = try ImageMagickSecurity.environment(baseDirectory: supportDirectory)
+            if let existing = mergedEnv {
+                mergedEnv = magickEnv.merging(existing) { _, new in new }
+            } else {
+                mergedEnv = magickEnv
+            }
+        }
+
+        let stagedOutput: URL?
+        let outPath: String
+        if collect {
+            stagedOutput = nil
+            outPath = tempDir.appendingPathComponent("out." + r.output).path
+        } else if isMagick && !r.output.isEmpty && ImageMagickSecurity.needsStaging(path: finalOut.path) {
+            let staged = tempDir.appendingPathComponent("out." + r.output)
+            stagedOutput = staged
+            outPath = staged.path
+        } else {
+            stagedOutput = nil
+            outPath = finalOut.path
+        }
+
+        let inputArg = isMagick
+            ? try ImageMagickSecurity.pinnedInput(for: first, tempDir: tempDir, index: 0)
+            : first.path
+
+        var args: [String] = []
+        for token in r.command.dropFirst(r.command.first == "{tool}" || r.command.first == r.requires ? 1 : 0) {
+            if token == "{inputs}" {
+                if isMagick {
+                    args += try files.enumerated().map { idx, file in
+                        try ImageMagickSecurity.pinnedInput(for: file, tempDir: tempDir, index: idx)
+                    }
+                } else {
+                    args += files.map(\.path)
+                }
+                continue
+            }
+            var t = token
+            let map: [String: String] = [
+                "{input}": inputArg, "{output}": outPath, "{outdir}": finalOut.deletingLastPathComponent().path,
+                "{tmpdir}": tempDir.path, "{name}": first.baseName, "{dir}": first.deletingLastPathComponent().path,
+                "{tool}": tool,
+            ]
+            for (k, v) in map { t = t.replacingOccurrences(of: k, with: v) }
+            for p in r.params ?? [] {
+                t = t.replacingOccurrences(of: "{param:\(p.key)}", with: ctx.param(p.key, default: p.defaultValue ?? ""))
+            }
+            args.append(t)
+        }
+
+        return PreparedInvocation(args: args, env: mergedEnv, stagedOutput: stagedOutput)
+    }
+
+    static func run(_ r: Recipe, files: [URL], ctx: RunContext, env: [String: String]? = nil) async throws -> [URL] {
         let tool = try Tooling.require(r.requires)
         for p in r.params ?? [] where p.required == true {
             if ctx.param(p.key, default: p.defaultValue ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
@@ -88,27 +162,11 @@ enum RecipeEngine {
             ? OutputNamer.folder(for: first, suffix: r.suffix ?? "", policy: ctx.policy)
             : OutputNamer.url(for: first, ext: r.output, suffix: r.suffix ?? "", policy: ctx.policy)
         let collect = r.collect ?? false
-        let outPath = collect ? tmp.appendingPathComponent("out." + r.output).path : finalOut.path
-
-        var args: [String] = []
-        for token in r.command.dropFirst(r.command.first == "{tool}" || r.command.first == r.requires ? 1 : 0) {
-            if token == "{inputs}" { args += files.map(\.path); continue }
-            var t = token
-            let map: [String: String] = [
-                "{input}": first.path, "{output}": outPath, "{outdir}": finalOut.deletingLastPathComponent().path,
-                "{tmpdir}": tmp.path, "{name}": first.baseName, "{dir}": first.deletingLastPathComponent().path,
-                "{tool}": tool,
-            ]
-            for (k, v) in map { t = t.replacingOccurrences(of: k, with: v) }
-            for p in r.params ?? [] {
-                t = t.replacingOccurrences(of: "{param:\(p.key)}", with: ctx.param(p.key, default: p.defaultValue ?? ""))
-            }
-            args.append(t)
-        }
+        let invocation = try prepareInvocation(r, tool: tool, files: files, ctx: ctx, tempDir: tmp, finalOut: finalOut, env: env)
 
         if r.output.isEmpty { try FileManager.default.createDirectory(at: finalOut, withIntermediateDirectories: true) }
         let progress = ctx.progress
-        try await Shell.run(tool, args, onStderr: { chunk in
+        try await Shell.run(tool, invocation.args, env: invocation.env, onStderr: { chunk in
             // ffmpeg prints "time=00:00:12.3"; we do not know the total here, so just show activity.
             if chunk.contains("time=") { progress(0.5) }
         })
@@ -118,6 +176,11 @@ enum RecipeEngine {
                 .first { $0.pathExtension.lowercased() == r.output.lowercased() }
             guard let produced else { throw MerError.failed("\(r.requires) produced no \(r.output) file") }
             try FileManager.default.moveItem(at: produced, to: finalOut)
+        } else if let stagedOutput = invocation.stagedOutput {
+            guard FileManager.default.fileExists(atPath: stagedOutput.path) else {
+                throw MerError.failed("\(r.requires) finished but no output was created")
+            }
+            try FileManager.default.moveItem(at: stagedOutput, to: finalOut)
         }
         guard FileManager.default.fileExists(atPath: finalOut.path) else {
             throw MerError.failed("\(r.requires) finished but no output was created")
