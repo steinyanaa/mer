@@ -115,8 +115,13 @@ struct JobRow: View {
                 Text(job.title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 switch job.state {
                 case .queued: Text(Loc.t("Waiting…")).font(.caption).foregroundStyle(.secondary)
-                case .running: ProgressView(value: max(job.progress, 0.02)).progressViewStyle(.linear).tint(Theme.accent)
-                        .animation(.easeOut(duration: 0.2), value: job.progress)
+                case .running:
+                    if let progress = job.progress {
+                        ProgressView(value: progress).progressViewStyle(.linear).tint(Theme.accent)
+                            .animation(.easeOut(duration: 0.2), value: progress)
+                    } else {
+                        ProgressView().progressViewStyle(.linear).tint(Theme.accent)
+                    }
                 case .done:
                     Text(job.outputs.count == 1 ? job.outputs[0].lastPathComponent : Loc.f("%d files", job.outputs.count))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)

@@ -34,7 +34,7 @@ enum BuiltinRecipes {
                            suffix: String? = nil, params: [Recipe.RecipeParam]? = nil, symbol: String? = nil) -> Recipe {
         Recipe(id: id, title: title, subtitle: subtitle, kind: kind, category: cat, symbol: symbol, inputs: inputs,
                output: out, requires: "ffmpeg",
-               command: ["{tool}", "-hide_banner", "-loglevel", "error", "-y", "-i", "{input}"] + args + ["{output}"],
+               command: ["{tool}", "-hide_banner", "-loglevel", "error", "-stats", "-y", "-i", "{input}"] + args + ["{output}"],
                params: params, collect: false, batch: false, suffix: suffix, accepts: nil)
     }
 

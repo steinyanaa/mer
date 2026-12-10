@@ -54,7 +54,7 @@ enum ImageEngine {
                 },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: t.ext, policy: ctx.policy)
-                    try convert(inputs[0], to: out, target: t)
+                    try convert(inputs[0], to: out, target: t, progress: ctx.progress)
                     return [out]
                 }))
         }
@@ -65,7 +65,7 @@ enum ImageEngine {
             accepts: Accept.ext(rasterExts),
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", policy: ctx.policy)
-                try imagesToPDF(inputs, out: out)
+                try imagesToPDF(inputs, out: out, progress: ctx.progress)
                 return [out]
             }))
 
@@ -118,7 +118,7 @@ enum ImageEngine {
             accepts: Accept.ext(rasterExts),
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (combined)", policy: ctx.policy)
-                try imagesToPDF(inputs, out: out)
+                try imagesToPDF(inputs, out: out, progress: ctx.progress)
                 return [out]
             }))
         return list
@@ -138,9 +138,10 @@ enum ImageEngine {
 
     // MARK: - Conversion
 
-    static func convert(_ input: URL, to out: URL, target: Target) throws {
+    static func convert(_ input: URL, to out: URL, target: Target,
+                        progress: @Sendable (Double) -> Void = { _ in }) throws {
         if input.fullExt == "svg" || target.ext == "ico" || target.ext == "icns" {
-            try convertViaBitmap(input, to: out, target: target)
+            try convertViaBitmap(input, to: out, target: target, progress: progress)
             return
         }
         guard let src = CGImageSourceCreateWithURL(input as CFURL, nil) else {
@@ -164,9 +165,12 @@ enum ImageEngine {
             CGImageDestinationAddImage(dest, flat, options as CFDictionary)
         } else {
             for i in 0..<frames {
+                try Task.checkCancellation()
                 CGImageDestinationAddImageFromSource(dest, src, i, options as CFDictionary)
+                if frames > 1 { progress(Double(i + 1) / Double(frames)) }
             }
         }
+        try Task.checkCancellation()
         guard CGImageDestinationFinalize(dest) else {
             try? FileManager.default.removeItem(at: out)
             throw MerError.failed("Failed to write \(out.lastPathComponent)")
@@ -174,7 +178,8 @@ enum ImageEngine {
     }
 
     /// SVG sources and icon containers: render to a bitmap first, then write every needed size.
-    static func convertViaBitmap(_ input: URL, to out: URL, target: Target) throws {
+    static func convertViaBitmap(_ input: URL, to out: URL, target: Target,
+                                 progress: @Sendable (Double) -> Void = { _ in }) throws {
         let source: CGImage
         if input.fullExt == "svg" {
             guard let cg = renderSVG(input, longestSide: target.ext == "ico" || target.ext == "icns" ? 1024 : 2048) else {
@@ -211,7 +216,8 @@ enum ImageEngine {
         guard let dest = CGImageDestinationCreateWithURL(out as CFURL, target.type.identifier as CFString, sizes.count, nil) else {
             throw MerError.failed("Cannot write \(target.title)")
         }
-        for size in sizes {
+        for (idx, size) in sizes.enumerated() {
+            try Task.checkCancellation()
             // square canvas, image centred and scaled to fit, transparent padding
             guard let ctx = makeContext(width: size, height: size) else { continue }
             let scale = min(Double(size) / Double(source.width), Double(size) / Double(source.height))
@@ -219,7 +225,9 @@ enum ImageEngine {
             ctx.interpolationQuality = .high
             ctx.draw(source, in: CGRect(x: (Double(size) - w) / 2, y: (Double(size) - h) / 2, width: w, height: h))
             if let frame = ctx.makeImage() { CGImageDestinationAddImage(dest, frame, nil) }
+            progress(Double(idx + 1) / Double(sizes.count))
         }
+        try Task.checkCancellation()
         guard CGImageDestinationFinalize(dest) else {
             try? FileManager.default.removeItem(at: out)
             throw MerError.failed("Failed to write \(out.lastPathComponent)")
@@ -245,16 +253,20 @@ enum ImageEngine {
         return Thread.isMainThread ? render() : DispatchQueue.main.sync { render() }
     }
 
-    static func imagesToPDF(_ inputs: [URL], out: URL) throws {
+    static func imagesToPDF(_ inputs: [URL], out: URL,
+                            progress: @Sendable (Double) -> Void = { _ in }) throws {
         let doc = PDFDocument()
-        for url in inputs {
+        for (idx, url) in inputs.enumerated() {
+            try Task.checkCancellation()
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let cg = orientedImage(src) else {
                 throw MerError.failed("Cannot read \(url.lastPathComponent)")
             }
             let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             guard let page = PDFPage(image: image) else { throw MerError.failed("PDF page failed") }
             doc.insert(page, at: doc.pageCount)
+            progress(Double(idx + 1) / Double(inputs.count))
         }
+        try Task.checkCancellation()
         guard doc.write(to: out) else { throw MerError.failed("Cannot write PDF") }
     }
 
