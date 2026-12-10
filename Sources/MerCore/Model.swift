@@ -176,17 +176,31 @@ public enum OutputNamer {
         return unique(dir: dir, base: input.baseName + suffix, ext: "")
     }
 
+    private static let lock = NSLock()
+    private static var reserved: [String: TimeInterval] = [:]
+    private static let reservationTTL: TimeInterval = 60
+
     public static func unique(dir: URL, base: String, ext: String) -> URL {
         func make(_ b: String) -> URL {
             let name = ext.isEmpty ? b : "\(b).\(ext)"
             return dir.appendingPathComponent(name)
         }
+        lock.lock()
+        defer { lock.unlock() }
+
+        let now = Date().timeIntervalSinceReferenceDate
+        if !reserved.isEmpty {
+            reserved = reserved.filter { now - $0.value < reservationTTL }
+        }
+
         var candidate = make(base)
         var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        while FileManager.default.fileExists(atPath: candidate.path)
+                || reserved[candidate.standardizedFileURL.path.lowercased()] != nil {
             candidate = make("\(base) \(n)")
             n += 1
         }
+        reserved[candidate.standardizedFileURL.path.lowercased()] = now
         return candidate
     }
 
