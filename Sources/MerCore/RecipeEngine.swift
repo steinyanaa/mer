@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 /// A declarative conversion that shells out to an external tool.
 /// Built-in recipes cover ffmpeg, pandoc, LibreOffice and ImageMagick; users can add their own as
@@ -107,11 +108,14 @@ enum RecipeEngine {
         }
 
         if r.output.isEmpty { try FileManager.default.createDirectory(at: finalOut, withIntermediateDirectories: true) }
-        let progress = ctx.progress
-        try await Shell.run(tool, args, onStderr: { chunk in
-            // ffmpeg prints "time=00:00:12.3"; we do not know the total here, so just show activity.
-            if chunk.contains("time=") { progress(0.5) }
-        })
+        let onStderr: (@Sendable (String) -> Void)?
+        if r.requires == "ffmpeg", let duration = try await probeDuration(of: first) {
+            let parser = FFmpegProgressParser(duration: duration, report: ctx.progress)
+            onStderr = { chunk in parser.feed(chunk) }
+        } else {
+            onStderr = nil
+        }
+        try await Shell.run(tool, args, onStderr: onStderr)
 
         if collect {
             let produced = try FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)
@@ -123,6 +127,74 @@ enum RecipeEngine {
             throw MerError.failed("\(r.requires) finished but no output was created")
         }
         return [finalOut]
+    }
+
+    private static let ffmpegTimeRegex = try! NSRegularExpression(pattern: #"time=(\d+):(\d{2}):(\d{2}(?:\.\d+)?)"#)
+
+    static func parseFFmpegTime(in text: String) -> Double? {
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = ffmpegTimeRegex.matches(in: text, range: range).last,
+              let hRange = Range(match.range(at: 1), in: text),
+              let mRange = Range(match.range(at: 2), in: text),
+              let sRange = Range(match.range(at: 3), in: text),
+              let hours = Double(text[hRange]),
+              let minutes = Double(text[mRange]),
+              let seconds = Double(text[sRange]) else {
+            return nil
+        }
+        return hours * 3600 + minutes * 60 + seconds
+    }
+
+    static func probeDuration(of url: URL) async throws -> Double? {
+        if let ffprobe = Tooling.find("ffprobe") {
+            if let res = try? await Shell.run(
+                ffprobe,
+                ["-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", url.path],
+                allowFailure: true
+            ), res.status == 0 {
+                let text = res.out.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let d = Double(text), d.isFinite, d > 0 { return d }
+            }
+            try Task.checkCancellation()
+        }
+        let asset = AVURLAsset(url: url)
+        if let duration = try? await asset.load(.duration),
+           duration.isNumeric,
+           duration.seconds.isFinite,
+           duration.seconds > 0 {
+            return duration.seconds
+        }
+        try Task.checkCancellation()
+        return nil
+    }
+}
+
+private final class FFmpegProgressParser: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = ""
+    private let duration: Double
+    private let report: @Sendable (Double) -> Void
+
+    init(duration: Double, report: @escaping @Sendable (Double) -> Void) {
+        self.duration = duration
+        self.report = report
+    }
+
+    func feed(_ chunk: String) {
+        let elapsed: Double?
+        lock.lock()
+        buffer.append(chunk)
+        elapsed = RecipeEngine.parseFFmpegTime(in: buffer)
+        if let sep = buffer.lastIndex(where: { $0 == "\r" || $0 == "\n" }) {
+            buffer = String(buffer[buffer.index(after: sep)...])
+        } else if buffer.count > 128 {
+            buffer = String(buffer.suffix(64))
+        }
+        lock.unlock()
+        if let elapsed, elapsed >= 0 {
+            report(min(elapsed / duration, 0.99))
+        }
     }
 }
 

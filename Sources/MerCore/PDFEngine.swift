@@ -57,11 +57,26 @@ enum PDFEngine {
             id: "tool.pdf.merge", kind: .tool, title: "Merge PDFs", category: .pdf, symbol: "arrow.triangle.merge",
             engine: "PDFKit", batch: true, minFiles: 2, accepts: isPDF,
             work: { inputs, ctx in
-                let merged = PDFDocument()
+                var docs: [PDFDocument] = []
+                docs.reserveCapacity(inputs.count)
+                var totalPages = 0
                 for url in inputs {
+                    try Task.checkCancellation()
                     guard let d = PDFDocument(url: url) else { throw MerError.failed("Cannot open \(url.lastPathComponent)") }
-                    for i in 0..<d.pageCount { if let p = d.page(at: i) { merged.insert(p, at: merged.pageCount) } }
+                    docs.append(d)
+                    totalPages += d.pageCount
                 }
+                let merged = PDFDocument()
+                var done = 0
+                for d in docs {
+                    for i in 0..<d.pageCount {
+                        try Task.checkCancellation()
+                        if let p = d.page(at: i) { merged.insert(p, at: merged.pageCount) }
+                        done += 1
+                        if totalPages > 0 { ctx.progress(Double(done) / Double(totalPages)) }
+                    }
+                }
+                try Task.checkCancellation()
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (merged)", policy: ctx.policy)
                 guard merged.write(to: out) else { throw MerError.failed("Cannot write PDF") }
                 return [out]
@@ -75,6 +90,7 @@ enum PDFEngine {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 var outs: [URL] = []
                 for i in 0..<doc.pageCount {
+                    try Task.checkCancellation()
                     let one = PDFDocument()
                     if let p = doc.page(at: i) { one.insert(p, at: 0) }
                     let out = dir.appendingPathComponent("\(inputs[0].baseName) - \(i + 1).pdf")
@@ -93,7 +109,12 @@ enum PDFEngine {
                 let indices = parsePages(ctx.param("pages", default: "1"), max: doc.pageCount)
                 guard !indices.isEmpty else { throw MerError.failed("No valid pages in range") }
                 let out = PDFDocument()
-                for i in indices { if let p = doc.page(at: i - 1) { out.insert(p, at: out.pageCount) } }
+                for (idx, pageNum) in indices.enumerated() {
+                    try Task.checkCancellation()
+                    if let p = doc.page(at: pageNum - 1) { out.insert(p, at: out.pageCount) }
+                    ctx.progress(Double(idx + 1) / Double(indices.count))
+                }
+                try Task.checkCancellation()
                 let url = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (extract)", policy: ctx.policy)
                 guard out.write(to: url) else { throw MerError.failed("Cannot write PDF") }
                 return [url]
@@ -103,7 +124,13 @@ enum PDFEngine {
             engine: "PDFKit", accepts: isPDF,
             work: { inputs, ctx in
                 guard let doc = PDFDocument(url: inputs[0]) else { throw MerError.failed("Cannot open PDF") }
-                for i in 0..<doc.pageCount { if let p = doc.page(at: i) { p.rotation = (p.rotation + 90) % 360 } }
+                let total = doc.pageCount
+                for i in 0..<total {
+                    try Task.checkCancellation()
+                    if let p = doc.page(at: i) { p.rotation = (p.rotation + 90) % 360 }
+                    ctx.progress(Double(i + 1) / Double(total))
+                }
+                try Task.checkCancellation()
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (rotated)", policy: ctx.policy)
                 guard doc.write(to: out) else { throw MerError.failed("Cannot write PDF") }
                 return [out]
@@ -113,7 +140,7 @@ enum PDFEngine {
             category: .pdf, symbol: "arrow.down.circle", engine: "Quartz", accepts: isPDF,
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (compressed)", policy: ctx.policy)
-                try await compress(inputs[0], to: out)
+                try await compress(inputs[0], to: out, progress: ctx.progress)
                 return [out]
             }))
         return list
@@ -172,7 +199,7 @@ enum PDFEngine {
     // MARK: - Compress
 
     /// Uses Ghostscript when present, otherwise macOS's own "Reduce File Size" Quartz filter.
-    static func compress(_ input: URL, to out: URL) async throws {
+    static func compress(_ input: URL, to out: URL, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
         if let gs = Tooling.find("gs") {
             do {
                 try await Shell.run(gs, ["-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.5", "-dPDFSETTINGS=/ebook",
@@ -200,15 +227,19 @@ enum PDFEngine {
         box = page1.getBoxRect(.mediaBox)
         guard let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { throw MerError.failed("Cannot create PDF") }
         filter.apply(to: ctx)
-        for n in 1...doc.numberOfPages {
+        let pageCount = doc.numberOfPages
+        for n in 1...pageCount {
+            try Task.checkCancellation()
             guard let page = doc.page(at: n) else { continue }
             var pageBox = page.getBoxRect(.mediaBox)
             let info = [kCGPDFContextMediaBox as String: Data(bytes: &pageBox, count: MemoryLayout<CGRect>.size)] as CFDictionary
             ctx.beginPDFPage(info)
             ctx.drawPDFPage(page)
             ctx.endPDFPage()
+            progress(Double(n) / Double(pageCount))
         }
         ctx.closePDF()
+        try Task.checkCancellation()
         // Never make files bigger.
         let original = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int.max
         if data.length >= original { throw MerError.failed("Already optimised — compression would not make it smaller") }

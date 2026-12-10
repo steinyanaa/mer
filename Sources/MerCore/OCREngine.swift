@@ -69,6 +69,7 @@ enum OCREngine {
                 let doc = PDFDocument()
                 var textPages: [[Line]] = []
                 for url in inputs {
+                    try Task.checkCancellation()
                     guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let cg = ImageEngine.orientedImage(src) else {
                         throw MerError.failed("Cannot read \(url.lastPathComponent)")
                     }
@@ -83,7 +84,7 @@ enum OCREngine {
                 let plain = tmp.appendingPathComponent("plain.pdf")
                 guard doc.write(to: plain) else { throw MerError.failed("Cannot write PDF") }
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: inputs.count > 1 ? " (OCR combined)" : " (OCR)", policy: ctx.policy)
-                try addTextLayer(to: plain, lines: textPages, out: out)
+                try addTextLayer(to: plain, lines: textPages, out: out, progress: { ctx.progress(0.9 + $0 * 0.1) })
                 return [out]
             }))
 
@@ -93,7 +94,7 @@ enum OCREngine {
             work: { inputs, ctx in
                 let pages = try ocrPages(of: inputs[0], progress: { ctx.progress($0 * 0.9) })
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (OCR)", policy: ctx.policy)
-                try addTextLayer(to: inputs[0], lines: pages, out: out)
+                try addTextLayer(to: inputs[0], lines: pages, out: out, progress: { ctx.progress(0.9 + $0 * 0.1) })
                 return [out]
             }))
         return list
@@ -129,7 +130,8 @@ enum OCREngine {
     }
 
     /// Rewrites `source` page by page, keeping the original drawing and adding invisible, selectable text on top.
-    static func addTextLayer(to source: URL, lines pages: [[Line]], out: URL) throws {
+    static func addTextLayer(to source: URL, lines pages: [[Line]], out: URL,
+                             progress: @Sendable (Double) -> Void = { _ in }) throws {
         guard let doc = CGPDFDocument(source as CFURL) else { throw MerError.failed("Cannot open PDF") }
         let data = NSMutableData()
         guard let consumer = CGDataConsumer(data: data) else { throw MerError.failed("Cannot create PDF") }
@@ -137,7 +139,9 @@ enum OCREngine {
         var firstBox = first.getBoxRect(.mediaBox)
         guard let ctx = CGContext(consumer: consumer, mediaBox: &firstBox, nil) else { throw MerError.failed("Cannot create PDF") }
 
-        for n in 1...doc.numberOfPages {
+        let pageCount = doc.numberOfPages
+        for n in 1...pageCount {
+            try Task.checkCancellation()
             guard let page = doc.page(at: n) else { continue }
             var box = page.getBoxRect(.mediaBox)
             ctx.beginPDFPage([kCGPDFContextMediaBox as String: Data(bytes: &box, count: MemoryLayout<CGRect>.size)] as CFDictionary)
@@ -161,8 +165,10 @@ enum OCREngine {
                 ctx.restoreGState()
             }
             ctx.endPDFPage()
+            progress(Double(n) / Double(pageCount))
         }
         ctx.closePDF()
+        try Task.checkCancellation()
         try (data as Data).write(to: out)
     }
 }
