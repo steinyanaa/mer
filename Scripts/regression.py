@@ -198,7 +198,9 @@ case "info":
         }
         let p0 = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
         emit(["kind": "image", "type": CGImageSourceGetType(src) as String? ?? "", "frames": CGImageSourceGetCount(src),
-              "width": sizes[0][0], "height": sizes[0][1], "sizes": sizes, "hasAlpha": (p0[kCGImagePropertyHasAlpha] as? Bool) ?? false])
+              "width": sizes[0][0], "height": sizes[0][1], "sizes": sizes,
+              "hasAlpha": (p0[kCGImagePropertyHasAlpha] as? Bool) ?? false,
+              "orientation": (p0[kCGImagePropertyOrientation] as? Int) ?? 1])
     } else {
         let asset = AVURLAsset(url: url)
         var video: [[String: Any]] = [], audio: [[String: Any]] = []
@@ -237,6 +239,20 @@ case "tagjpg":
     ]
     CGImageDestinationAddImage(d, img, props as CFDictionary)
     if !CGImageDestinationFinalize(d) { die("tagjpg failed") }
+
+// orient in.img out.(tiff|jpg) orientation  -> image carrying EXIF orientation metadata
+case "orient":
+    let img = loadImage(a[2])
+    let outURL = URL(fileURLWithPath: a[3])
+    let orient = Int(a[4])!
+    let uti: UTType = outURL.pathExtension.lowercased() == "jpg" ? .jpeg : .tiff
+    let d = CGImageDestinationCreateWithURL(outURL as CFURL, uti.identifier as CFString, 1, nil)!
+    let props: [CFString: Any] = [
+        kCGImagePropertyOrientation: orient,
+        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFOrientation: orient],
+    ]
+    CGImageDestinationAddImage(d, img, props as CFDictionary)
+    if !CGImageDestinationFinalize(d) { die("orient failed") }
 
 // meta image -> {"gps":bool,"make":str,"exif":bool}
 case "meta":
@@ -404,6 +420,18 @@ def W(path, data):
 
 @fixture("photo.png")
 def _(S, p): W(p, png_bytes(96, 64, photo_pixel(96, 64)))
+
+
+@fixture("opaque.png")
+def _(S, p): W(p, png_bytes(96, 64, lambda x, y: RED if x < 48 else BLUE, alpha=False))
+
+
+@fixture("oriented_opaque.tiff")
+def _(S, p): S.helper("orient", S.fixture("opaque.png"), p, "6")
+
+
+@fixture("oriented_alpha.tiff")
+def _(S, p): S.helper("orient", S.fixture("photo.png"), p, "6")
 
 
 @fixture("square.png")
@@ -1105,7 +1133,7 @@ def conv(name, fx, to, *verifs, args=(), xfail=None, needs=None):
         if needs:
             t.need_engine(needs)
         f = t.fx(fx)
-        if to in ("avif", "webp", "jp2", "heic", "bmp", "tiff", "gif", "jpg", "png", "ico", "icns", "pdf") and fx.endswith((".png", ".jpg")):
+        if to in ("avif", "webp", "jp2", "heic", "bmp", "tiff", "gif", "jpg", "png", "ico", "icns", "pdf") and fx.endswith((".png", ".jpg", ".tiff")):
             t.need_action(f, "." + to)
         outs = t.ok("convert", f, "--to", to, *args)
         for v in verifs:
@@ -1131,12 +1159,26 @@ def tool(name, fx, action_id, *verifs, params=(), extra_fx=(), xfail=None, needs
 # ---- images ----------------------------------------------------------------------------------------------------
 conv("image.png>jpg", "photo.png", "jpg", v_magic(b"\xff\xd8\xff"), v_img(96, 64), v_px(10, 10, RED), v_px(70, 10, BLUE),
      v_px(90, 58, (255, 255, 255), tol=40))
+conv("image.opaque-png>jpg", "opaque.png", "jpg", v_magic(b"\xff\xd8\xff"), v_img(96, 64), v_px(10, 10, RED), v_px(70, 10, BLUE),
+     v_px(90, 58, BLUE), lambda t, o: expect(not t.info(o[0])["hasAlpha"], "jpg unexpectedly has alpha"))
+conv("image.oriented-alpha-tiff>jpg", "oriented_alpha.tiff", "jpg", v_magic(b"\xff\xd8\xff"), v_img(64, 96),
+     v_px(10, 10, RED), v_px(50, 80, BLUE), v_px(5, 90, (255, 255, 255), tol=40))
+conv("image.oriented-opaque-tiff>jpg", "oriented_opaque.tiff", "jpg", v_magic(b"\xff\xd8\xff"), v_img(96, 64),
+     v_px(10, 10, RED), v_px(70, 10, BLUE),
+     lambda t, o: expect(t.info(o[0])["orientation"] == 6, f"expected EXIF orientation 6, got {t.info(o[0])}"))
 conv("image.png>heic", "photo.png", "heic", v_ftyp("heic", "heix", "mif1", "msf1"), v_img(96, 64))
 conv("image.png>pdf", "photo.png", "pdf", v_magic(b"%PDF-"), v_pdf(pages=1))
 conv("image.png>ico", "square.png", "ico", v_magic(b"\x00\x00\x01\x00"), v_img(minw=16, maxw=256), v_px(2, 2, RED, tol=60, i=0))
 conv("image.png>icns", "square.png", "icns", v_magic(b"icns"), v_img(minw=16))
 conv("image.png>tiff", "photo.png", "tiff", lambda t, o: expect(head_bytes(o[0], 4) in (b"II*\x00", b"MM\x00*"), "not a TIFF"), v_img(96, 64), v_alpha(90, 58, 0, 5))
-conv("image.png>bmp", "photo.png", "bmp", v_magic(b"BM"), v_img(96, 64), v_px(10, 10, RED))
+conv("image.png>bmp", "photo.png", "bmp", v_magic(b"BM"), v_img(96, 64), v_px(10, 10, RED), v_px(70, 10, BLUE),
+     v_px(90, 58, (255, 255, 255), tol=40))
+conv("image.opaque-png>bmp", "opaque.png", "bmp", v_magic(b"BM"), v_img(96, 64), v_px(10, 10, RED), v_px(70, 10, BLUE),
+     v_px(90, 58, BLUE), lambda t, o: expect(not t.info(o[0])["hasAlpha"], "bmp unexpectedly has alpha"))
+conv("image.oriented-alpha-tiff>bmp", "oriented_alpha.tiff", "bmp", v_magic(b"BM"), v_img(64, 96),
+     v_px(10, 10, RED), v_px(50, 80, BLUE), v_px(5, 90, (255, 255, 255), tol=40))
+conv("image.oriented-opaque-tiff>bmp", "oriented_opaque.tiff", "bmp", v_magic(b"BM"), v_img(96, 64),
+     v_px(10, 10, RED), v_px(70, 10, BLUE))
 conv("image.png>gif", "photo.png", "gif", v_magic(b"GIF8"), v_img(96, 64))
 conv("image.png>webp", "photo.png", "webp", v_magic(b"RIFF"), v_magic(b"WEBP", 8), v_img(96, 64))
 conv("image.png>jp2", "photo.png", "jp2", v_img(96, 64))
