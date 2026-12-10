@@ -86,57 +86,193 @@ enum FileAction: String, CaseIterable, Identifiable {
 // MARK: - Float shelf: an always-on-top mini window you can drag files back out of
 
 @MainActor
+private final class FloatCardState: ObservableObject {
+    @Published var isPanelFocused = false
+    @Published var focusRequestID = 0
+}
+
+@MainActor
 final class FloatShelf {
     static let shared = FloatShelf()
-    private var panels: [GlassSurfacePanel] = []
+    private var entries: [(panel: GlassSurfacePanel, state: FloatCardState)] = []
 
     func add(_ urls: [URL]) {
         for url in urls {
             let panel = GlassSurfacePanel(size: CGSize(width: 132, height: 150), level: .floating)
             panel.isMovableByWindowBackground = true
-            let host = NSHostingView(rootView: FloatCard(url: url) { [weak self, weak panel] in
+            panel.title = url.lastPathComponent
+            panel.setAccessibilityTitle(url.lastPathComponent)
+
+            let state = FloatCardState()
+            let closePanel: () -> Void = { [weak self, weak panel] in
                 guard let panel else { return }
+                let shouldRestore = panel.allowsKeyFocus || panel.isKeyWindow
+                panel.resignKeyFocus(restorePreviousApp: shouldRestore)
                 panel.close()
-                self?.panels.removeAll { $0 === panel }
-            })
+                self?.entries.removeAll { $0.panel === panel }
+            }
+
+            panel.onCloseCommand = closePanel
+            panel.onEscapeCommand = closePanel
+            panel.onKeyFocusChange = { [weak state] focused in
+                state?.isPanelFocused = focused
+            }
+
+            let card = FloatCard(
+                url: url,
+                state: state,
+                onRequestKeyFocus: { [weak panel] in
+                    panel?.beginKeyFocus()
+                },
+                close: closePanel
+            )
+            let host = NSHostingView(rootView: card)
             host.sizingOptions = [.intrinsicContentSize]
             panel.contentView = host
             panel.setContentSize(host.fittingSize)
             let screen = NSScreen.main?.visibleFrame ?? .zero
-            let offset = CGFloat(panels.count % 6) * 28
+            let offset = CGFloat(entries.count % 6) * 28
             let pad = GlassSurface.shadowPad
             panel.setFrameOrigin(NSPoint(x: screen.maxX - 166 - pad - offset, y: screen.maxY - 44 + pad - panel.frame.height - offset))
             panel.orderFrontRegardless()
-            panels.append(panel)
+            entries.append((panel: panel, state: state))
         }
+    }
+
+    /// Cycles keyboard focus across open Float Shelf cards without stealing focus during passive presentation.
+    func focusNextPanel() {
+        entries.removeAll { !$0.panel.isVisible }
+        guard !entries.isEmpty else { return }
+        let currentIndex = entries.firstIndex { $0.panel.isKeyWindow }
+        let currentPanel = currentIndex.map { entries[$0].panel }
+        let nextIndex = currentIndex.map { ($0 + 1) % entries.count } ?? 0
+        let target = entries[nextIndex]
+        target.panel.beginKeyFocus(inheritingPreviousAppFrom: currentPanel)
+        target.state.focusRequestID += 1
     }
 }
 
 private struct FloatCard: View {
+    private enum Control: Hashable { case open, actions, close }
+    private static let menuActions: [FileAction] = [.copy, .move, .reveal, .airdrop]
+
     let url: URL
+    @ObservedObject var state: FloatCardState
+    let onRequestKeyFocus: () -> Void
     let close: () -> Void
+
     @State private var hover = false
+    @FocusState private var focusedControl: Control?
+    @AccessibilityFocusState private var isVoiceOverFocused: Bool
+
+    private var closeVisible: Bool {
+        hover || state.isPanelFocused || focusedControl == .close
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                .resizable().frame(width: 64, height: 64)
+                .resizable()
+                .frame(width: 52, height: 52)
+                .accessibilityHidden(true)
             Text(url.lastPathComponent)
-                .font(.caption).lineLimit(2).multilineTextAlignment(.center)
+                .font(.caption)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Text(Loc.t("Open"))
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .focused($focusedControl, equals: .open)
+                .overlay {
+                    if focusedControl == .open {
+                        Capsule()
+                            .strokeBorder(Theme.accentDeep, lineWidth: 2)
+                            .padding(-2)
+                    }
+                }
+                .accessibilityLabel(Loc.t("Open"))
+                .accessibilityHint(url.lastPathComponent)
+                .help(Loc.t("Open"))
+
+                Menu {
+                    ForEach(Self.menuActions) { action in
+                        Button {
+                            action.perform([url])
+                        } label: {
+                            Label(action.title, systemImage: action.symbol)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 24, height: 22)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .focused($focusedControl, equals: .actions)
+                .overlay {
+                    if focusedControl == .actions {
+                        Capsule()
+                            .strokeBorder(Theme.accentDeep, lineWidth: 2)
+                            .padding(-2)
+                    }
+                }
+                .accessibilityLabel(Loc.t("File actions"))
+                .accessibilityHint(url.lastPathComponent)
+                .help(Loc.t("File actions"))
+            }
         }
-        .padding(10)
+        .padding(.horizontal, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
         .frame(width: 124, height: 142)
         .glassCard(RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
         .overlay(alignment: .topTrailing) {
-            if hover {
-                Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).padding(8)
+            Button(action: close) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .opacity(closeVisible ? 1 : 0.45)
+            .focused($focusedControl, equals: .close)
+            .overlay {
+                if focusedControl == .close {
+                    Circle()
+                        .strokeBorder(Theme.accentDeep, lineWidth: 2)
+                        .padding(-2)
+                }
+            }
+            .padding(6)
+            .accessibilityLabel(Loc.t("Close"))
+            .accessibilityHint(url.lastPathComponent)
+            .help(Loc.t("Close"))
         }
         .padding(GlassSurface.shadowPad)
         .onHover { hover = $0 }
         .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
         .onTapGesture(count: 2) { NSWorkspace.shared.open(url) }
+        .accessibilityFocused($isVoiceOverFocused)
+        .onChange(of: isVoiceOverFocused) { _, focused in
+            if focused { onRequestKeyFocus() }
+        }
+        .onChange(of: state.focusRequestID) { _, _ in
+            focusedControl = .open
+        }
         .help(Loc.t("Drag me into any app · double-click to open"))
     }
 }
