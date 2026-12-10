@@ -14,5 +14,6 @@ let package = Package(
         .executableTarget(name: "mer", dependencies: ["MerCore"]),
         .executableTarget(name: "MerApp", dependencies: ["MerCore"]),
         .testTarget(name: "MerCoreTests", dependencies: ["MerCore"]),
+        .testTarget(name: "MerAppTests", dependencies: ["MerApp", "MerCore"]),
     ]
 )

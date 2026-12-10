@@ -22,8 +22,16 @@ private final class KeyPanel: NSPanel {
 @MainActor
 final class PaletteController {
     static let shared = PaletteController()
+    private let notificationCenter: NotificationCenter
     private var panel: KeyPanel?
     private var model: PaletteModel?
+    private var resignKeyObserver: NSObjectProtocol?
+
+    init(notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
+    }
+
+    var hasResignKeyObserver: Bool { resignKeyObserver != nil }
 
     func present(files: [URL], pending: MerAction? = nil) {
         guard !files.isEmpty else { return }
@@ -50,14 +58,26 @@ final class PaletteController {
         NSApp.activate(ignoringOtherApps: true)
         p.makeKeyAndOrderFront(nil)
 
-        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: p, queue: .main) { [weak self] _ in
+        installResignKeyObserver(for: p)
+    }
+
+    func installResignKeyObserver(for object: AnyObject) {
+        removeResignKeyObserver()
+        resignKeyObserver = notificationCenter.addObserver(forName: NSWindow.didResignKeyNotification, object: object, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.close() }
         }
     }
 
+    private func removeResignKeyObserver() {
+        if let observer = resignKeyObserver {
+            notificationCenter.removeObserver(observer)
+            resignKeyObserver = nil
+        }
+    }
+
     func close() {
+        removeResignKeyObserver()
         if let p = panel {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: p)
             p.orderOut(nil)
         }
         panel = nil
@@ -98,7 +118,7 @@ final class PaletteModel: ObservableObject {
          iconProvider: (String) -> NSImage = { NSWorkspace.shared.icon(forFile: $0) }) {
         self.files = files
         self.registry = registry
-        self.fileIcon = iconProvider(files[0].path)
+        self.fileIcon = files.first.map { iconProvider($0.path) } ?? NSImage()
         let loaded = registry.actions(for: files, kind: nil)
         self.allActions = loaded
         self.convertActions = loaded.filter { $0.kind == .convert }
