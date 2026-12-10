@@ -21,8 +21,10 @@ enum AudioEngine {
             list.append(MerAction(
                 id: "convert.audio.\(t.ext)", kind: .convert, title: t.title,
                 category: .audio, symbol: "waveform", engine: "afconvert",
-                acceptsMeta: { file in !file.isDirectory && file.fullExt != t.ext && inputExts.contains(file.fullExt)
-                    && !(t.ext == "aiff" && file.fullExt == "aif") },
+                accepts: { meta in
+                    inputExts.contains(meta.fullExt) && !meta.isDirectory && meta.fullExt != t.ext
+                        && !(t.ext == "aiff" && meta.fullExt == "aif")
+                },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: t.ext, policy: ctx.policy)
                     try await Shell.run("/usr/bin/afconvert", t.args + [inputs[0].path, out.path])
@@ -35,7 +37,7 @@ enum AudioEngine {
             category: .audio, symbol: "scissors", engine: "AVFoundation",
             params: [Param(key: "start", label: "Start (s)", kind: .number, defaultValue: "0"),
                      Param(key: "end", label: "End (s, 0 = until the end)", kind: .number, defaultValue: "0")],
-            acceptsMeta: Accept.ext(inputExts),
+            accepts: Accept.ext(inputExts),
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "m4a", suffix: " (trimmed)", policy: ctx.policy)
                 try await AVHelper.export(asset: AVURLAsset(url: inputs[0]), preset: AVAssetExportPresetAppleM4A,
@@ -48,7 +50,7 @@ enum AudioEngine {
         list.append(MerAction(
             id: "tool.audio.merge", kind: .tool, title: "Merge into One Track",
             category: .audio, symbol: "arrow.triangle.merge", engine: "AVFoundation",
-            batch: true, minFiles: 2, acceptsMeta: Accept.ext(inputExts),
+            batch: true, minFiles: 2, accepts: Accept.ext(inputExts),
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "m4a", suffix: " (merged)", policy: ctx.policy)
                 let comp = AVMutableComposition()

@@ -84,15 +84,21 @@ public struct RunContext: Sendable {
     }
 }
 
-public struct FileMeta: Sendable {
+public struct FileMetadata: Sendable, Hashable {
     public let url: URL
-    public let isDirectory: Bool
     public let fullExt: String
+    public let isDirectory: Bool
+
+    public init(url: URL, fullExt: String, isDirectory: Bool) {
+        self.url = url
+        self.fullExt = fullExt
+        self.isDirectory = isDirectory
+    }
 
     public init(url: URL) {
         self.url = url
-        self.isDirectory = url.isDirectory
         self.fullExt = url.fullExt
+        self.isDirectory = url.isDirectory
     }
 }
 
@@ -108,8 +114,7 @@ public struct MerAction: Identifiable, Sendable {
     /// Needs the whole selection in one call (merge, combine …).
     public let batch: Bool
     public let minFiles: Int
-    public let accepts: @Sendable (URL) -> Bool
-    public let acceptsMeta: @Sendable (FileMeta) -> Bool
+    public let accepts: @Sendable (FileMetadata) -> Bool
     public let work: @Sendable (_ inputs: [URL], _ ctx: RunContext) async throws -> [URL]
 
     public init(id: String,
@@ -122,7 +127,7 @@ public struct MerAction: Identifiable, Sendable {
                 params: [Param] = [],
                 batch: Bool = false,
                 minFiles: Int = 1,
-                accepts: @escaping @Sendable (URL) -> Bool,
+                accepts: @escaping @Sendable (FileMetadata) -> Bool,
                 work: @escaping @Sendable ([URL], RunContext) async throws -> [URL]) {
         self.id = id
         self.kind = kind
@@ -135,34 +140,6 @@ public struct MerAction: Identifiable, Sendable {
         self.batch = batch
         self.minFiles = minFiles
         self.accepts = accepts
-        self.acceptsMeta = { accepts($0.url) }
-        self.work = work
-    }
-
-    public init(id: String,
-                kind: ActionKind,
-                title: String,
-                subtitle: String? = nil,
-                category: Category,
-                symbol: String? = nil,
-                engine: String,
-                params: [Param] = [],
-                batch: Bool = false,
-                minFiles: Int = 1,
-                acceptsMeta: @escaping @Sendable (FileMeta) -> Bool,
-                work: @escaping @Sendable ([URL], RunContext) async throws -> [URL]) {
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.subtitle = subtitle
-        self.category = category
-        self.symbol = symbol
-        self.engine = engine
-        self.params = params
-        self.batch = batch
-        self.minFiles = minFiles
-        self.acceptsMeta = acceptsMeta
-        self.accepts = { acceptsMeta(FileMeta(url: $0)) }
         self.work = work
     }
 }

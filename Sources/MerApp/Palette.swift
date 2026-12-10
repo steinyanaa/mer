@@ -70,22 +70,51 @@ final class PaletteModel: ObservableObject {
     enum Scope: String, CaseIterable { case all = "All", convert = "Convert", tool = "Tools" }
 
     let files: [URL]
-    @Published var query = ""
-    @Published var scope: Scope = .all
+    let fileIcon: NSImage
+    private let registry: ActionRegistry
+    private let allActions: [MerAction]
+    private let convertActions: [MerAction]
+    private let toolActions: [MerAction]
+
+    @Published var query = "" {
+        didSet {
+            if query != oldValue { updateResults() }
+        }
+    }
+    @Published var scope: Scope = .all {
+        didSet {
+            if scope != oldValue { updateResults() }
+        }
+    }
+    @Published private(set) var results: [MerAction] = []
     @Published var selected = 0
     @Published var pending: MerAction?
     @Published var values: [String: String] = [:]
     var onClose: () -> Void = {}
 
-    init(files: [URL], pending: MerAction?) {
+    init(files: [URL],
+         pending: MerAction?,
+         registry: ActionRegistry = .shared,
+         iconProvider: (String) -> NSImage = { NSWorkspace.shared.icon(forFile: $0) }) {
         self.files = files
+        self.registry = registry
+        self.fileIcon = iconProvider(files[0].path)
+        let loaded = registry.actions(for: files, kind: nil)
+        self.allActions = loaded
+        self.convertActions = loaded.filter { $0.kind == .convert }
+        self.toolActions = loaded.filter { $0.kind == .tool }
+        self.results = loaded
         if let pending { begin(pending) }
     }
 
-    var results: [MerAction] {
-        let kind: ActionKind? = scope == .convert ? .convert : (scope == .tool ? .tool : nil)
-        let base = ActionRegistry.shared.actions(for: files, kind: kind)
-        return ActionRegistry.shared.search(query, in: base)
+    private func updateResults() {
+        let base: [MerAction]
+        switch scope {
+        case .all: base = allActions
+        case .convert: base = convertActions
+        case .tool: base = toolActions
+        }
+        results = registry.search(query, in: base)
     }
 
     func move(_ delta: Int) {
@@ -154,7 +183,7 @@ struct PaletteView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: model.files[0].path))
+            Image(nsImage: model.fileIcon)
                 .resizable().frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.files.count == 1 ? model.files[0].lastPathComponent : Loc.f("%d files", model.files.count))

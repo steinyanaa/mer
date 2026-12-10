@@ -16,7 +16,7 @@ enum VideoEngine {
             MerAction(
                 id: id, kind: kind, title: title, subtitle: subtitle, category: .video, symbol: symbol,
                 engine: "AVFoundation",
-                acceptsMeta: { file in accepts(file) && (!sameExt || file.fullExt != ext || kind == .tool) },
+                accepts: { meta in accepts(meta) && (!sameExt || meta.fullExt != ext || kind == .tool) },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: ext, suffix: suffix, policy: ctx.policy)
                     try await AVHelper.export(asset: AVURLAsset(url: inputs[0]), preset: preset, fileType: type,
@@ -34,7 +34,7 @@ enum VideoEngine {
 
         list.append(MerAction(
             id: "convert.video.m4a", kind: .convert, title: "M4A (AAC)", category: .audio,
-            symbol: "waveform", engine: "AVFoundation", acceptsMeta: accepts,
+            symbol: "waveform", engine: "AVFoundation", accepts: accepts,
             work: { inputs, ctx in
                 let asset = AVURLAsset(url: inputs[0])
                 guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else {
@@ -51,7 +51,7 @@ enum VideoEngine {
             symbol: "photo.stack", engine: "AVFoundation",
             params: [Param(key: "width", label: "Width (px)", kind: .number, defaultValue: "480"),
                      Param(key: "fps", label: "Frames per second", kind: .number, defaultValue: "12")],
-            acceptsMeta: accepts,
+            accepts: accepts,
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "gif", policy: ctx.policy)
                 try await makeGIF(from: inputs[0], to: out,
@@ -68,7 +68,7 @@ enum VideoEngine {
         ] {
             list.append(MerAction(
                 id: "tool.video.\(key)", kind: .tool, title: title, category: .video, symbol: sym,
-                engine: "AVFoundation", acceptsMeta: accepts,
+                engine: "AVFoundation", accepts: accepts,
                 work: { inputs, ctx in
                     let type: AVFileType = inputs[0].fullExt == "mov" ? .mov : .mp4
                     let out = OutputNamer.url(for: inputs[0], ext: inputs[0].fullExt == "mov" ? "mov" : "mp4",
@@ -84,7 +84,7 @@ enum VideoEngine {
             category: .video, symbol: "scissors", engine: "AVFoundation",
             params: [Param(key: "start", label: "Start (s)", kind: .number, defaultValue: "0"),
                      Param(key: "end", label: "End (s, 0 = until the end)", kind: .number, defaultValue: "0")],
-            acceptsMeta: accepts,
+            accepts: accepts,
             work: { inputs, ctx in
                 let asset = AVURLAsset(url: inputs[0])
                 let isMov = inputs[0].fullExt == "mov"
@@ -98,7 +98,7 @@ enum VideoEngine {
 
         list.append(MerAction(
             id: "tool.video.mute", kind: .tool, title: "Remove Audio", category: .video, symbol: "speaker.slash",
-            engine: "AVFoundation", acceptsMeta: accepts,
+            engine: "AVFoundation", accepts: accepts,
             work: { inputs, ctx in
                 let asset = AVURLAsset(url: inputs[0])
                 let comp = AVMutableComposition()
@@ -117,7 +117,7 @@ enum VideoEngine {
 
         list.append(MerAction(
             id: "tool.video.merge", kind: .tool, title: "Merge Videos", category: .video, symbol: "arrow.triangle.merge",
-            engine: "AVFoundation", batch: true, minFiles: 2, acceptsMeta: accepts,
+            engine: "AVFoundation", batch: true, minFiles: 2, accepts: accepts,
             work: { inputs, ctx in
                 let comp = AVMutableComposition()
                 var cursor = CMTime.zero
@@ -144,7 +144,7 @@ enum VideoEngine {
             id: "tool.video.frame", kind: .tool, title: "Save Frame as JPG…", subtitle: "Grab a still at a given second",
             category: .video, symbol: "camera.viewfinder", engine: "AVFoundation",
             params: [Param(key: "at", label: "Time (s)", kind: .number, defaultValue: "0")],
-            acceptsMeta: accepts,
+            accepts: accepts,
             work: { inputs, ctx in
                 let asset = AVURLAsset(url: inputs[0])
                 let gen = AVAssetImageGenerator(asset: asset)

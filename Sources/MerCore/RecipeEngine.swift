@@ -66,9 +66,9 @@ enum RecipeEngine {
             id: r.id, kind: r.kind, title: r.title, subtitle: r.subtitle, category: r.category,
             symbol: r.symbol, engine: r.requires, params: params, batch: r.batch ?? false,
             minFiles: (r.batch ?? false) ? 2 : 1,
-            acceptsMeta: { file in
-                guard anything || (!file.isDirectory && inputs.contains(file.fullExt)) else { return false }
-                return r.kind == .tool || file.fullExt != out
+            accepts: { meta in
+                guard anything || (inputs.contains(meta.fullExt) && !meta.isDirectory) else { return false }
+                return r.kind == .tool || meta.fullExt != out
             },
             work: { files, ctx in try await run(r, files: files, ctx: ctx) })
     }

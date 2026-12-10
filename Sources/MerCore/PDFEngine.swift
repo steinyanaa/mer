@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import Quartz
 
 enum PDFEngine {
-    static let isPDF: @Sendable (FileMeta) -> Bool = { !$0.isDirectory && $0.fullExt == "pdf" }
+    static let isPDF: @Sendable (FileMetadata) -> Bool = { $0.fullExt == "pdf" && !$0.isDirectory }
 
     static func actions() -> [MerAction] {
         var list: [MerAction] = []
@@ -14,12 +14,12 @@ enum PDFEngine {
         for (ext, title, type) in [("png", "PNG", UTType.png), ("jpg", "JPG", UTType.jpeg)] {
             list.append(MerAction(
                 id: "convert.pdf.\(ext)", kind: .convert, title: title, subtitle: "One image per page",
-                category: .pdf, symbol: "photo", engine: "PDFKit", acceptsMeta: isPDF,
+                category: .pdf, symbol: "photo", engine: "PDFKit", accepts: isPDF,
                 work: { inputs, ctx in try rasterize(inputs[0], ext: ext, type: type, dpi: 150, policy: ctx.policy, progress: ctx.progress) }))
         }
         list.append(MerAction(
             id: "convert.pdf.txt", kind: .convert, title: "TXT", category: .pdf, symbol: "text.alignleft",
-            engine: "PDFKit", acceptsMeta: isPDF,
+            engine: "PDFKit", accepts: isPDF,
             work: { inputs, ctx in
                 guard let doc = PDFDocument(url: inputs[0]) else { throw MerError.failed("Cannot open PDF") }
                 var text = doc.string ?? ""
@@ -35,7 +35,7 @@ enum PDFEngine {
             }))
         list.append(MerAction(
             id: "convert.pdf.docx", kind: .convert, title: "DOCX", subtitle: "Text only — layout is not preserved",
-            category: .pdf, symbol: "doc.text", engine: "PDFKit+textutil", acceptsMeta: isPDF,
+            category: .pdf, symbol: "doc.text", engine: "PDFKit+textutil", accepts: isPDF,
             work: { inputs, ctx in
                 guard let doc = PDFDocument(url: inputs[0]) else { throw MerError.failed("Cannot open PDF") }
                 var text = doc.string ?? ""
@@ -55,7 +55,7 @@ enum PDFEngine {
         // MARK: tools
         list.append(MerAction(
             id: "tool.pdf.merge", kind: .tool, title: "Merge PDFs", category: .pdf, symbol: "arrow.triangle.merge",
-            engine: "PDFKit", batch: true, minFiles: 2, acceptsMeta: isPDF,
+            engine: "PDFKit", batch: true, minFiles: 2, accepts: isPDF,
             work: { inputs, ctx in
                 let merged = PDFDocument()
                 for url in inputs {
@@ -68,7 +68,7 @@ enum PDFEngine {
             }))
         list.append(MerAction(
             id: "tool.pdf.split", kind: .tool, title: "Split into Pages", category: .pdf, symbol: "square.split.2x1",
-            engine: "PDFKit", acceptsMeta: isPDF,
+            engine: "PDFKit", accepts: isPDF,
             work: { inputs, ctx in
                 guard let doc = PDFDocument(url: inputs[0]), doc.pageCount > 1 else { throw MerError.failed("PDF has a single page") }
                 let dir = OutputNamer.folder(for: inputs[0], suffix: " pages", policy: ctx.policy)
@@ -87,7 +87,7 @@ enum PDFEngine {
             id: "tool.pdf.extract", kind: .tool, title: "Extract Pages…", subtitle: "e.g. 1-3, 5, 8-10",
             category: .pdf, symbol: "doc.badge.plus", engine: "PDFKit",
             params: [Param(key: "pages", label: "Pages", kind: .text, defaultValue: "1")],
-            acceptsMeta: isPDF,
+            accepts: isPDF,
             work: { inputs, ctx in
                 guard let doc = PDFDocument(url: inputs[0]) else { throw MerError.failed("Cannot open PDF") }
                 let indices = parsePages(ctx.param("pages", default: "1"), max: doc.pageCount)
@@ -100,7 +100,7 @@ enum PDFEngine {
             }))
         list.append(MerAction(
             id: "tool.pdf.rotate", kind: .tool, title: "Rotate 90° Right", category: .pdf, symbol: "rotate.right",
-            engine: "PDFKit", acceptsMeta: isPDF,
+            engine: "PDFKit", accepts: isPDF,
             work: { inputs, ctx in
                 guard let doc = PDFDocument(url: inputs[0]) else { throw MerError.failed("Cannot open PDF") }
                 for i in 0..<doc.pageCount { if let p = doc.page(at: i) { p.rotation = (p.rotation + 90) % 360 } }
@@ -110,7 +110,7 @@ enum PDFEngine {
             }))
         list.append(MerAction(
             id: "tool.pdf.compress", kind: .tool, title: "Compress PDF", subtitle: "Downsamples embedded images",
-            category: .pdf, symbol: "arrow.down.circle", engine: "Quartz", acceptsMeta: isPDF,
+            category: .pdf, symbol: "arrow.down.circle", engine: "Quartz", accepts: isPDF,
             work: { inputs, ctx in
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (compressed)", policy: ctx.policy)
                 try await compress(inputs[0], to: out)

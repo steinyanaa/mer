@@ -15,6 +15,10 @@ public final class ActionRegistry: @unchecked Sendable {
 
     public init() { reload() }
 
+    internal init(actions: [MerAction]) {
+        self._all = actions
+    }
+
     public var all: [MerAction] {
         lock.lock(); defer { lock.unlock() }
         return _all
@@ -48,13 +52,20 @@ public final class ActionRegistry: @unchecked Sendable {
 
     /// Actions applicable to the whole selection, ranked by usage then registration order.
     public func actions(for urls: [URL], kind: ActionKind? = nil, rankByUsage: Bool = true) -> [MerAction] {
+        actions(for: urls, kind: kind, rankByUsage: rankByUsage, metadataProvider: FileMetadata.init(url:))
+    }
+
+    internal func actions(for urls: [URL],
+                          kind: ActionKind? = nil,
+                          rankByUsage: Bool = true,
+                          metadataProvider: (URL) -> FileMetadata) -> [MerAction] {
         guard !urls.isEmpty else { return [] }
-        let metas = urls.map(FileMeta.init)
+        let metadata = urls.map(metadataProvider)
         let usage = rankByUsage ? UsageStats.counts() : [:]
         let candidates = all.enumerated().filter { _, a in
             if let kind, a.kind != kind { return false }
-            if urls.count < a.minFiles { return false }
-            return metas.allSatisfy(a.acceptsMeta)
+            if metadata.count < a.minFiles { return false }
+            return metadata.allSatisfy(a.accepts)
         }
         let ranked = candidates.sorted { l, r in
             let lu = usage[l.element.id, default: 0], ru = usage[r.element.id, default: 0]
@@ -97,7 +108,7 @@ public enum UsageStats {
 // MARK: - Helpers used by engines
 
 enum Accept {
-    static func ext(_ exts: Set<String>) -> @Sendable (FileMeta) -> Bool {
-        { file in !file.isDirectory && exts.contains(file.fullExt) }
+    static func ext(_ exts: Set<String>) -> @Sendable (FileMetadata) -> Bool {
+        { meta in exts.contains(meta.fullExt) && !meta.isDirectory }
     }
 }

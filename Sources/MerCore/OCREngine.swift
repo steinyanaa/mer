@@ -50,7 +50,7 @@ enum OCREngine {
 
         list.append(MerAction(
             id: "convert.image.ocr-txt", kind: .convert, title: "TXT (OCR)", subtitle: "Recognise text in the picture",
-            category: .image, symbol: "text.viewfinder", engine: "Vision", acceptsMeta: image,
+            category: .image, symbol: "text.viewfinder", engine: "Vision", accepts: image,
             work: { inputs, ctx in
                 guard let src = CGImageSourceCreateWithURL(inputs[0] as CFURL, nil), let cg = ImageEngine.orientedImage(src) else {
                     throw MerError.failed("Cannot read \(inputs[0].lastPathComponent)")
@@ -64,7 +64,7 @@ enum OCREngine {
 
         list.append(MerAction(
             id: "tool.image.ocr-pdf", kind: .tool, title: "Searchable PDF (OCR)", subtitle: "Picture + invisible text layer",
-            category: .image, symbol: "doc.text.viewfinder", engine: "Vision", batch: true, acceptsMeta: image,
+            category: .image, symbol: "doc.text.viewfinder", engine: "Vision", batch: true, accepts: image,
             work: { inputs, ctx in
                 let doc = PDFDocument()
                 var textPages: [[Line]] = []
@@ -89,7 +89,7 @@ enum OCREngine {
 
         list.append(MerAction(
             id: "tool.pdf.ocr", kind: .tool, title: "Make Searchable (OCR)", subtitle: "Adds a text layer to scanned PDFs",
-            category: .pdf, symbol: "doc.text.viewfinder", engine: "Vision", acceptsMeta: pdf,
+            category: .pdf, symbol: "doc.text.viewfinder", engine: "Vision", accepts: pdf,
             work: { inputs, ctx in
                 let pages = try ocrPages(of: inputs[0], progress: { ctx.progress($0 * 0.9) })
                 let out = OutputNamer.url(for: inputs[0], ext: "pdf", suffix: " (OCR)", policy: ctx.policy)

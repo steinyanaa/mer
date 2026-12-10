@@ -15,8 +15,8 @@ enum DataEngine {
             MerAction(
                 id: "convert.sheet.\(t.ext)", kind: .convert, title: t.title, category: .spreadsheet,
                 symbol: "tablecells", engine: "Built-in",
-                acceptsMeta: { file in
-                    guard !file.isDirectory, inputExts.contains(file.fullExt), file.fullExt != t.ext else { return false }
+                accepts: { meta in
+                    guard inputExts.contains(meta.fullExt), !meta.isDirectory, meta.fullExt != t.ext else { return false }
                     return true
                 },
                 work: { inputs, ctx in
