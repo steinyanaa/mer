@@ -262,6 +262,8 @@ final class WheelController {
     private(set) var isVisible = false
     private var files: [URL] = []
     private var layer: WheelLayer = .convert
+    private var convertActions: [MerAction] = []
+    private var toolActions: [MerAction] = []
     private var all: [WheelItem] = []
     private var page = 0
 
@@ -293,6 +295,9 @@ final class WheelController {
 
     func show(files: [URL], layer: WheelLayer, at mouse: NSPoint) {
         self.files = files
+        let actions = ActionRegistry.shared.actions(for: files, kind: nil)
+        self.convertActions = actions.filter { $0.kind == .convert }
+        self.toolActions = actions.filter { $0.kind == .tool }
         var origin = NSPoint(x: mouse.x - 220, y: mouse.y - 270)
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
             let f = screen.visibleFrame
@@ -325,8 +330,8 @@ final class WheelController {
 
         switch newLayer {
         case .convert, .tool:
-            let kind: ActionKind = newLayer == .convert ? .convert : .tool
-            all = ActionRegistry.shared.actions(for: files, kind: kind).map {
+            let actions = newLayer == .convert ? convertActions : toolActions
+            all = actions.map {
                 WheelItem(title: $0.displayTitle, symbol: $0.symbol ?? $0.category.symbol, payload: .action($0))
             }
             model.emptyMessage = newLayer == .convert ? Loc.t("No conversions for this file") : Loc.t("No tools for this file")
