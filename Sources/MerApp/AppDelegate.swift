@@ -218,9 +218,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func convertFinderSelection() {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         if front == "com.apple.finder" {
-            let urls = FinderSelection.get()
-            if !urls.isEmpty { PaletteController.shared.present(files: urls); return }
-            HUDController.shared.toast(Loc.t("Select a file in Finder first"))
+            switch FinderSelection.get() {
+            case .urls(let urls):
+                PaletteController.shared.present(files: urls)
+            case .empty:
+                HUDController.shared.toast(Loc.t("Select a file in Finder first"))
+            case .permissionDenied:
+                HUDController.shared.toast(
+                    Loc.t("Allow Mer to control Finder in System Settings → Privacy & Security → Automation"),
+                    isError: true,
+                    actionTitle: Loc.t("Open Settings")
+                ) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            case .failed(let reason):
+                HUDController.shared.toast(Loc.f("Could not read Finder selection: %@", reason), isError: true)
+            }
             return
         }
         chooseFiles()
@@ -273,8 +288,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+enum FinderSelectionResult {
+    case urls([URL])
+    case empty
+    case permissionDenied
+    case failed(String)
+}
+
 enum FinderSelection {
-    static func get() -> [URL] {
+    static func get() -> FinderSelectionResult {
         let src = """
         tell application "Finder"
           set sel to selection as alias list
@@ -286,16 +308,29 @@ enum FinderSelection {
         end tell
         """
         var err: NSDictionary?
-        guard let desc = NSAppleScript(source: src)?.executeAndReturnError(&err) else { return [] }
+        guard let script = NSAppleScript(source: src) else {
+            return .failed(Loc.t("Could not initialise Finder script"))
+        }
+        let desc = script.executeAndReturnError(&err)
+        if let err {
+            let code = (err[NSAppleScript.errorNumber] as? Int) ?? (err[NSAppleScript.errorNumber] as? NSNumber)?.intValue
+            if code == -1743 {
+                return .permissionDenied
+            }
+            let message = (err[NSAppleScript.errorBriefMessage] as? String)
+                ?? (err[NSAppleScript.errorMessage] as? String)
+                ?? Loc.t("Unknown error")
+            return .failed(message)
+        }
         var urls: [URL] = []
         if desc.numberOfItems > 0 {
             for i in 1...desc.numberOfItems {
                 if let p = desc.atIndex(i)?.stringValue { urls.append(URL(fileURLWithPath: p)) }
             }
-        } else if let p = desc.stringValue {
+        } else if let p = desc.stringValue, !p.isEmpty {
             urls.append(URL(fileURLWithPath: p))
         }
-        return urls
+        return urls.isEmpty ? .empty : .urls(urls)
     }
 }
 

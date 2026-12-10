@@ -88,5 +88,8 @@ extension Loc {
         "Homebrew is not installed (see brew.sh)": "未安装 Homebrew（见 brew.sh）",
         "Waiting…": "等待中…", "Cancelled": "已取消", "Starting…": "正在开始…",
         "Password is required": "密码为必填项",
+        "This field is required": "此项为必填项",
+        "Enter a valid number": "请输入有效数字",
+        "Choose a valid option": "请选择有效选项",
     ]
 }

@@ -52,12 +52,40 @@ final class AppSettings: ObservableObject {
     @Published var customOutputPath: String { didSet { d.set(customOutputPath, forKey: "customOutputPath") } }
     @Published var trashOriginals: Bool { didSet { d.set(trashOriginals, forKey: "trashOriginals") } }
     @Published var revealWhenDone: Bool { didSet { d.set(revealWhenDone, forKey: "revealWhenDone") } }
+    private var isSyncingLaunchAtLogin = false
+    @Published var launchAtLoginError: String?
     @Published var launchAtLogin: Bool {
         didSet {
-            d.set(launchAtLogin, forKey: "launchAtLogin")
+            guard !isSyncingLaunchAtLogin, launchAtLogin != oldValue else { return }
+            let target = launchAtLogin
             do {
-                if launchAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            } catch { NSLog("Launch at login failed: \(error)") }
+                if target {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+                launchAtLoginError = nil
+            } catch {
+                NSLog("Launch at login failed: \(error)")
+                launchAtLoginError = error.localizedDescription
+                let actual = Self.systemLaunchAtLoginEnabled()
+                isSyncingLaunchAtLogin = true
+                launchAtLogin = actual
+                isSyncingLaunchAtLogin = false
+            }
+        }
+    }
+
+    private static func systemLaunchAtLoginEnabled() -> Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    func refreshLaunchAtLoginStatus() {
+        let actual = Self.systemLaunchAtLoginEnabled()
+        if launchAtLogin != actual {
+            isSyncingLaunchAtLogin = true
+            launchAtLogin = actual
+            isSyncingLaunchAtLogin = false
         }
     }
 
@@ -75,7 +103,7 @@ final class AppSettings: ObservableObject {
         customOutputPath = UserDefaults.standard.string(forKey: "customOutputPath") ?? ""
         trashOriginals = bool("trashOriginals", false)
         revealWhenDone = bool("revealWhenDone", false)
-        launchAtLogin = bool("launchAtLogin", false)
+        launchAtLogin = Self.systemLaunchAtLoginEnabled()
     }
 
     var outputPolicy: OutputPolicy {

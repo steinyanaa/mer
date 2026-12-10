@@ -116,6 +116,15 @@ case "convert", "run":
     // fill defaults for params the user did not supply
     for p in action.params where params[p.key] == nil { params[p.key] = p.defaultValue }
 
+    let validationErrors = action.validateParams(params)
+    if !validationErrors.isEmpty {
+        let details = action.params.compactMap { p -> String? in
+            guard let err = validationErrors[p.key] else { return nil }
+            return "\(p.label): \(err)"
+        }.joined(separator: "; ")
+        fail("Invalid parameters: \(details)")
+    }
+
     if let outDir { try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true) }
     let job = await JobCenter.shared.runAndWait(action, inputs: urls, params: params, policy: OutputPolicy(directory: outDir))
     switch job.state {

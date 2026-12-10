@@ -75,6 +75,7 @@ final class PaletteModel: ObservableObject {
     @Published var selected = 0
     @Published var pending: MerAction?
     @Published var values: [String: String] = [:]
+    @Published var errors: [String: String] = [:]
     var onClose: () -> Void = {}
 
     init(files: [URL], pending: MerAction?) {
@@ -110,14 +111,42 @@ final class PaletteModel: ObservableObject {
         choose(r[selected])
     }
 
-    private func begin(_ action: MerAction) {
-        pending = action
-        values = Dictionary(uniqueKeysWithValues: action.params.map { ($0.key, $0.defaultValue) })
+    func setValue(_ value: String, for key: String) {
+        values[key] = value
+        if errors[key] != nil {
+            errors.removeValue(forKey: key)
+        }
     }
 
-    func run(_ action: MerAction) {
+    func cancelPending() {
+        pending = nil
+        errors = [:]
+    }
+
+    private func begin(_ action: MerAction) {
+        pending = action
+        errors = [:]
+        values = Dictionary(uniqueKeysWithValues: action.params.map { p in
+            if case .choice(let options) = p.kind, !options.isEmpty, !options.contains(p.defaultValue) {
+                return (p.key, options[0])
+            }
+            return (p.key, p.defaultValue)
+        })
+    }
+
+    @discardableResult
+    func run(_ action: MerAction) -> Bool {
+        if !action.params.isEmpty {
+            let validationErrors = action.validateParams(values)
+            if !validationErrors.isEmpty {
+                errors = validationErrors
+                return false
+            }
+        }
+        errors = [:]
         Runner.run(action, files: files, params: values)
         onClose()
+        return true
     }
 }
 
@@ -125,6 +154,7 @@ struct PaletteView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject var model: PaletteModel
     @FocusState private var searchFocused: Bool
+    @FocusState private var focusedParam: String?
     @State private var appeared = false
 
     private let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
@@ -132,7 +162,12 @@ struct PaletteView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let action = model.pending { paramForm(action) } else { searchAndList }
+            if let action = model.pending {
+                Divider().opacity(0.35)
+                paramForm(action)
+            } else {
+                searchAndList
+            }
         }
         .frame(width: 580, height: 460)
         .fontDesign(.rounded)
@@ -141,11 +176,24 @@ struct PaletteView: View {
         .scaleEffect(appeared ? 1 : 0.96)
         .opacity(appeared ? 1 : 0)
         .onAppear {
-            searchFocused = true
+            if let action = model.pending {
+                focusFirstParam(of: action)
+            } else {
+                searchFocused = true
+            }
             withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { appeared = true }
         }
+        .onChange(of: model.pending?.id) { _, _ in
+            if let action = model.pending {
+                searchFocused = false
+                focusFirstParam(of: action)
+            } else {
+                focusedParam = nil
+                DispatchQueue.main.async { searchFocused = true }
+            }
+        }
         .onKeyPress(.escape) {
-            if model.pending != nil { model.pending = nil } else { model.onClose() }
+            if model.pending != nil { model.cancelPending() } else { model.onClose() }
             return .handled
         }
     }
@@ -269,27 +317,141 @@ struct PaletteView: View {
     // MARK: parameter form
 
     private func paramForm(_ action: MerAction) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label(action.displayTitle, systemImage: action.symbol ?? action.category.symbol)
-                .font(.title3.weight(.semibold)).symbolRenderingMode(.hierarchical)
-            if let s = action.displaySubtitle { Text(s).foregroundStyle(.secondary) }
-            ForEach(action.params) { p in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(p.displayLabel).font(.caption).foregroundStyle(.secondary)
-                    TextField(p.displayLabel, text: Binding(get: { model.values[p.key] ?? "" }, set: { model.values[p.key] = $0 }))
-                        .textFieldStyle(.plain).padding(.horizontal, 14).padding(.vertical, 9)
-                        .glassCard(Capsule())
-                        .onSubmit { model.run(action) }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: action.symbol ?? action.category.symbol)
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.accentDeep)
+                        .frame(width: 36, height: 36)
+                        .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.accent.opacity(0.22)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(action.displayTitle).font(.title3.weight(.semibold))
+                        if let s = action.displaySubtitle {
+                            Text(s).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
                 }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(action.params) { p in
+                            paramField(p, action: action)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .scrollContentBackground(.hidden)
             }
-            Spacer()
+            .padding(.horizontal, 22).padding(.top, 18).padding(.bottom, 12)
+
+            Spacer(minLength: 0)
+
+            Divider().opacity(0.35)
             HStack {
-                Button(Loc.t("Back")) { model.pending = nil }.keyboardShortcut(.cancelAction).glassButton()
+                Button(Loc.t("Back")) { model.cancelPending() }
+                    .keyboardShortcut(.cancelAction)
+                    .glassButton()
                 Spacer()
-                Button(Loc.t("Run")) { model.run(action) }.keyboardShortcut(.defaultAction).tint(Theme.accent).glassButton(prominent: true)
+                Button(Loc.t("Run")) { submit(action) }
+                    .keyboardShortcut(.defaultAction)
+                    .tint(Theme.accent)
+                    .glassButton(prominent: true)
             }
             .controlSize(.large)
+            .padding(.horizontal, 22).padding(.vertical, 14)
         }
-        .padding(22)
+    }
+
+    @ViewBuilder
+    private func paramField(_ p: Param, action: MerAction) -> some View {
+        let error = model.errors[p.key]
+        let isFocused = focusedParam == p.key
+        let valueBinding = Binding(
+            get: { model.values[p.key] ?? p.defaultValue },
+            set: { model.setValue($0, for: p.key) }
+        )
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text(p.displayLabel)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+
+            switch p.kind {
+            case .text, .number:
+                TextField(p.displayLabel, text: valueBinding)
+                    .textFieldStyle(.plain)
+                    .focused($focusedParam, equals: p.key)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .glassCard(Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            error != nil ? Color.red.opacity(0.8) : (isFocused ? Theme.accent : Color.clear),
+                            lineWidth: (error != nil || isFocused) ? 1.5 : 0
+                        )
+                    )
+                    .onSubmit { submit(action) }
+            case .choice(let options):
+                Picker(p.displayLabel, selection: valueBinding) {
+                    ForEach(options, id: \.self) { option in
+                        Text(option).tag(option)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .glassCard(Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        error != nil ? Color.red.opacity(0.8) : Color.clear,
+                        lineWidth: error != nil ? 1.5 : 0
+                    )
+                )
+            }
+
+            if let error {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                    Text(Loc.t(error))
+                        .font(.caption.weight(.medium))
+                }
+                .foregroundStyle(.red)
+                .padding(.leading, 6)
+            }
+        }
+    }
+
+    private func focusFirstParam(of action: MerAction) {
+        let firstKey = action.params.first { p in
+            switch p.kind {
+            case .text, .number: return true
+            case .choice: return false
+            }
+        }?.key
+        guard let firstKey else { return }
+        DispatchQueue.main.async {
+            focusedParam = firstKey
+        }
+    }
+
+    private func submit(_ action: MerAction) {
+        if !model.run(action) {
+            if let firstInvalid = action.params.first(where: { p in
+                guard model.errors[p.key] != nil else { return false }
+                switch p.kind {
+                case .text, .number: return true
+                case .choice: return false
+                }
+            })?.key {
+                DispatchQueue.main.async {
+                    focusedParam = firstInvalid
+                }
+            }
+        }
     }
 }

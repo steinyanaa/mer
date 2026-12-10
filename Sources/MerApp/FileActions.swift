@@ -54,6 +54,8 @@ enum FileAction: String, CaseIterable, Identifiable {
             panel.prompt = Loc.t("Move Here")
             guard panel.runModal() == .OK, let dir = panel.url else { return }
             var moved = 0
+            var failed = 0
+            var firstError: String?
             for url in urls {
                 var dest = dir.appendingPathComponent(url.lastPathComponent)
                 var n = 2
@@ -63,9 +65,26 @@ enum FileAction: String, CaseIterable, Identifiable {
                     dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
                     n += 1
                 }
-                if (try? FileManager.default.moveItem(at: url, to: dest)) != nil { moved += 1 }
+                do {
+                    try FileManager.default.moveItem(at: url, to: dest)
+                    moved += 1
+                } catch {
+                    failed += 1
+                    if firstError == nil { firstError = error.localizedDescription }
+                }
             }
-            HUDController.shared.toast(Loc.f(moved == 1 ? "Moved %d item to %@" : "Moved %d items to %@", moved, dir.lastPathComponent))
+            if failed > 0 {
+                let reason = firstError ?? Loc.t("Unknown error")
+                let summary: String
+                if moved > 0 {
+                    summary = Loc.f("Moved %d, failed %d: %@", moved, failed, reason)
+                } else {
+                    summary = Loc.f(failed == 1 ? "Failed to move %d item: %@" : "Failed to move %d items: %@", failed, reason)
+                }
+                HUDController.shared.toast(summary, isError: true)
+            } else {
+                HUDController.shared.toast(Loc.f(moved == 1 ? "Moved %d item to %@" : "Moved %d items to %@", moved, dir.lastPathComponent))
+            }
         case .copyPath:
             let pb = NSPasteboard.general
             pb.clearContents()
