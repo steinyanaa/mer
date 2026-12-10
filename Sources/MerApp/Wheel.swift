@@ -101,6 +101,7 @@ struct WheelGlassView: View {
             VStack(spacing: 3) {
                 Image(systemName: e.symbol).font(.system(size: hovered ? 22 : 20, weight: .medium))
                     .symbolRenderingMode(.hierarchical)
+                    .accessibilityHidden(true)
                 Text(e.title).font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .lineLimit(2).multilineTextAlignment(.center).frame(width: n >= 9 ? 74 : 92)
             }
@@ -137,7 +138,10 @@ struct WheelGlassView: View {
 
     private var core: some View {
         VStack(spacing: 2) {
-            if let icon = model.fileIcon { Image(nsImage: icon).resizable().frame(width: 46, height: 46) }
+            if let icon = model.fileIcon {
+                Image(nsImage: icon).resizable().frame(width: 46, height: 46)
+                    .accessibilityHidden(true)
+            }
             Text(model.layerTitle.uppercased()).font(.system(size: 10, weight: .bold, design: .rounded))
                 .foregroundStyle(Theme.accentDeep).padding(.top, 2)
             Text(model.fileLabel).font(.system(size: 10, design: .rounded)).foregroundStyle(.secondary)

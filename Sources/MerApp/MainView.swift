@@ -30,6 +30,7 @@ struct MainView: View {
                 .font(.title2).symbolRenderingMode(.palette)
                 .foregroundStyle(.white, Theme.accent)
                 .padding(8).glassCard(Circle(), tint: Theme.accent.opacity(0.5))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text("Mer").font(.title3.weight(.semibold))
                 Text(Loc.t("Offline file converter")).font(.caption).foregroundStyle(.secondary)
@@ -44,6 +45,7 @@ struct MainView: View {
             Image(systemName: targeted ? "arrow.down.circle.fill" : "arrow.down.doc.fill")
                 .font(.system(size: 48)).symbolRenderingMode(.hierarchical).foregroundStyle(Theme.accent)
                 .contentTransition(.symbolEffect(.replace))
+                .accessibilityHidden(true)
             Text(targeted ? Loc.t("Release to choose a format") : Loc.t("Drop files here")).font(.title2.weight(.semibold))
             Text(Loc.t("Or hold ⇧ while dragging a file anywhere on your Mac to open the wheel."))
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -81,6 +83,7 @@ struct MainView: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 9)
         .glassCard(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private var jobs: some View {
@@ -95,6 +98,7 @@ struct MainView: View {
             if center.jobs.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "tray").font(.title).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                     Text(Loc.t("Converted files appear here")).foregroundStyle(.secondary).font(.callout)
                 }
                 .frame(maxWidth: .infinity, minHeight: 90)
@@ -192,6 +196,7 @@ struct SettingsView: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(tab == t ? .isSelected : [])
                 }
             }
             .padding(4)
@@ -207,7 +212,13 @@ private struct SettingsCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let title { Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary).tracking(0.6) }
+            if let title {
+                Text(title.uppercased())
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .tracking(0.6)
+                    .accessibilityAddTraits(.isHeader)
+            }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -233,26 +244,67 @@ private struct SettingsRow<Control: View>: View {
     }
 }
 
+private struct SettingsToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var isOn: Bool
+
+    var body: some View {
+        SettingsRow(title: title, subtitle: subtitle) {
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Theme.accent)
+                .accessibilityHintIfPresent(subtitle)
+        }
+    }
+}
+
+private struct SettingsPickerRow<SelectionValue: Hashable, Content: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var selection: SelectionValue
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        SettingsRow(title: title, subtitle: subtitle) {
+            Picker(title, selection: $selection) {
+                content()
+            }
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityHintIfPresent(subtitle)
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func accessibilityHintIfPresent(_ hint: String?) -> some View {
+        if let hint {
+            self.accessibilityHint(hint)
+        } else {
+            self
+        }
+    }
+}
+
 private struct GeneralTab: View {
     @ObservedObject var s = AppSettings.shared
     @State private var cliMessage = ""
 
     var body: some View {
         SettingsCard(title: Loc.t("Language")) {
-            SettingsRow(title: Loc.t("Interface language")) {
-                Picker("", selection: $s.language) {
-                    Text(Loc.t("Follow System")).tag(AppLanguage.system)
-                    Text("English").tag(AppLanguage.english)
-                    Text("简体中文").tag(AppLanguage.chinese)
-                }.labelsHidden().fixedSize()
+            SettingsPickerRow(title: Loc.t("Interface language"), selection: $s.language) {
+                Text(Loc.t("Follow System")).tag(AppLanguage.system)
+                Text("English").tag(AppLanguage.english)
+                Text("简体中文").tag(AppLanguage.chinese)
             }
         }
         SettingsCard(title: Loc.t("Output")) {
-            SettingsRow(title: Loc.t("Save results")) {
-                Picker("", selection: $s.outputMode) {
-                    Text(Loc.t("Next to the original")).tag(OutputMode.sameFolder)
-                    Text(Loc.t("In a specific folder")).tag(OutputMode.custom)
-                }.labelsHidden().fixedSize()
+            SettingsPickerRow(title: Loc.t("Save results"), selection: $s.outputMode) {
+                Text(Loc.t("Next to the original")).tag(OutputMode.sameFolder)
+                Text(Loc.t("In a specific folder")).tag(OutputMode.custom)
             }
             if s.outputMode == .custom {
                 SettingsRow(title: s.customOutputPath.isEmpty ? Loc.t("No folder chosen") : s.customOutputPath) {
@@ -263,17 +315,11 @@ private struct GeneralTab: View {
                 }
             }
             Divider().opacity(0.4)
-            SettingsRow(title: Loc.t("Move originals to Trash"), subtitle: Loc.t("After a successful conversion")) {
-                Toggle("", isOn: $s.trashOriginals).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
-            }
-            SettingsRow(title: Loc.t("Reveal results in Finder")) {
-                Toggle("", isOn: $s.revealWhenDone).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
-            }
+            SettingsToggleRow(title: Loc.t("Move originals to Trash"), subtitle: Loc.t("After a successful conversion"), isOn: $s.trashOriginals)
+            SettingsToggleRow(title: Loc.t("Reveal results in Finder"), isOn: $s.revealWhenDone)
         }
         SettingsCard(title: Loc.t("System")) {
-            SettingsRow(title: Loc.t("Launch at login")) {
-                Toggle("", isOn: $s.launchAtLogin).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
-            }
+            SettingsToggleRow(title: Loc.t("Launch at login"), isOn: $s.launchAtLogin)
             Divider().opacity(0.4)
             SettingsRow(title: Loc.t("Command palette"), subtitle: Loc.t("Opens for the current Finder selection")) {
                 Text("⌥⌘T").font(.callout.monospaced().weight(.semibold))
@@ -293,9 +339,7 @@ private struct WheelTab: View {
 
     var body: some View {
         SettingsCard(title: Loc.t("Drag wheel")) {
-            SettingsRow(title: Loc.t("Show the wheel while dragging files"), subtitle: Loc.t("Hold a key after you start dragging")) {
-                Toggle("", isOn: $s.wheelEnabled).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
-            }
+            SettingsToggleRow(title: Loc.t("Show the wheel while dragging files"), subtitle: Loc.t("Hold a key after you start dragging"), isOn: $s.wheelEnabled)
         }
         SettingsCard(title: Loc.t("Keys")) {
             keyRow(Loc.t("Conversions"), Loc.t("Turn the file into another format"), $s.convertKey)
@@ -314,9 +358,8 @@ private struct WheelTab: View {
     }
 
     private func keyRow(_ title: String, _ subtitle: String, _ binding: Binding<ModifierChoice>) -> some View {
-        SettingsRow(title: title, subtitle: subtitle) {
-            Picker("", selection: binding) { ForEach(ModifierChoice.allCases) { Text($0.label).tag($0) } }
-                .labelsHidden().fixedSize()
+        SettingsPickerRow(title: title, subtitle: subtitle, selection: binding) {
+            ForEach(ModifierChoice.allCases) { Text($0.label).tag($0) }
         }
     }
 }
@@ -334,6 +377,7 @@ private struct KeyTester: View {
             HStack(spacing: 12) {
                 Image(systemName: held.isEmpty ? "keyboard" : "keyboard.fill")
                     .font(.title2).foregroundStyle(held.isEmpty ? Color.secondary : Theme.accent)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(held.isEmpty ? Loc.t("Hold ⇧, ⌘ or ⌃ to check that Mer can see it") : held.joined(separator: " + "))
                         .font(.body.weight(.medium))
@@ -376,6 +420,7 @@ private struct EnginesTab: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: e.installed ? "checkmark.circle.fill" : "circle.dashed")
                     .font(.title3).foregroundStyle(e.installed ? Color.green : Color.secondary)
+                    .accessibilityLabel(e.installed ? Loc.t("Installed") : Loc.t("Not installed"))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(e.name).font(.body.weight(.semibold))
                     Text(e.displayUnlocks).font(.caption).foregroundStyle(.secondary)

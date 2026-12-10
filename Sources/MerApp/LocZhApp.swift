@@ -66,5 +66,9 @@ enum LocZhApp {
         "Key test": "按键检测", "Hold ⇧, ⌘ or ⌃ to check that Mer can see it": "按住 ⇧、⌘ 或 ⌃，检查 Mer 能否检测到",
         "Opens the “%@” wheel": "会打开“%@”转盘", "No wheel key is held": "没有按住转盘按键",
         "Create Example": "创建示例", "Open Folder": "打开文件夹", "Reload": "重新载入",
+
+        // accessibility
+        "Completed": "已完成", "Failed": "失败", "Queued": "排队中", "Running": "正在运行",
+        "Not installed": "未安装", "Action scope": "操作范围", "Requires options": "需要选项",
     ]
 }

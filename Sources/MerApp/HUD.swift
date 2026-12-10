@@ -131,24 +131,43 @@ struct JobRow: View {
 
     @ViewBuilder private var icon: some View {
         switch job.state {
-        case .done: Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green)
-        case .failed: Image(systemName: "exclamationmark.triangle.fill").font(.title3).foregroundStyle(.red)
-        case .cancelled: Image(systemName: "xmark.circle").foregroundStyle(.secondary)
-        default: Image(systemName: job.action.symbol ?? job.action.category.symbol).font(.title3)
-            .symbolRenderingMode(.hierarchical).foregroundStyle(Theme.accent)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title3).foregroundStyle(.green)
+                .accessibilityLabel(Loc.t("Completed"))
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.title3).foregroundStyle(.red)
+                .accessibilityLabel(Loc.t("Failed"))
+        case .cancelled:
+            Image(systemName: "xmark.circle")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Loc.t("Cancelled"))
+        default:
+            Image(systemName: job.action.symbol ?? job.action.category.symbol)
+                .font(.title3).symbolRenderingMode(.hierarchical).foregroundStyle(Theme.accent)
+                .accessibilityLabel(job.state == .queued ? Loc.t("Queued") : Loc.t("Running"))
         }
     }
 
     @ViewBuilder private var trailing: some View {
         switch job.state {
         case .done:
-            Button { NSWorkspace.shared.activateFileViewerSelecting(job.outputs) } label: { Image(systemName: "magnifyingglass") }
-                .buttonStyle(.borderless).help(Loc.t("Reveal in Finder"))
+            AccessibleIconButton(Loc.t("Reveal in Finder"), systemImage: "magnifyingglass") {
+                NSWorkspace.shared.activateFileViewerSelecting(job.outputs)
+            }
+            .buttonStyle(.borderless)
         case .running, .queued:
-            Button { job.cancel() } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help(Loc.t("Cancel"))
+            AccessibleIconButton(Loc.t("Cancel"), systemImage: "xmark") {
+                job.cancel()
+            }
+            .buttonStyle(.borderless)
         case .failed:
-            Button { JobCenter.shared.dismiss(job) } label: { Image(systemName: "xmark.circle.fill") }
-                .buttonStyle(.borderless).foregroundStyle(.secondary).help(Loc.t("Dismiss"))
+            AccessibleIconButton(Loc.t("Dismiss"), systemImage: "xmark.circle.fill") {
+                JobCenter.shared.dismiss(job)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
         default: EmptyView()
         }
     }
