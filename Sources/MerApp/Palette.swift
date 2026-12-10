@@ -220,9 +220,30 @@ struct PaletteView: View {
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
         }
+        .onChange(of: model.query) { announceSearchResults() }
+        .onChange(of: model.scope) { announceSearchResults() }
+        .onDisappear { AccessibilityAnnouncer.shared.reset(channel: "palette.search") }
         .onKeyPress(.downArrow) { model.move(1); return .handled }
         .onKeyPress(.upArrow) { model.move(-1); return .handled }
         .onKeyPress(.tab) { model.cycleScope(); return .handled }
+    }
+
+    private func announceSearchResults() {
+        let count = model.results.count
+        let message: String
+        if count == 0 {
+            message = Loc.t("Nothing matches")
+        } else if count == 1 {
+            message = Loc.f("%d match", count)
+        } else {
+            message = Loc.f("%d matches", count)
+        }
+        AccessibilityAnnouncer.shared.announce(
+            message,
+            priority: .low,
+            channel: "palette.search",
+            debounce: 0.3
+        )
     }
 
     private func hint(_ key: String, _ label: String) -> some View {
