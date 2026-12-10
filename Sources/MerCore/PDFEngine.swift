@@ -25,7 +25,7 @@ enum PDFEngine {
                 var text = doc.string ?? ""
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     // scanned PDF: no text layer, so recognise it with Vision
-                    let pages = try OCREngine.ocrPages(of: inputs[0], progress: ctx.progress)
+                    let pages = try await OCREngine.ocrPages(of: inputs[0], progress: ctx.progress)
                     text = pages.map { OCREngine.plainText($0) }.joined(separator: "\n\n")
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw MerError.failed("No text found in this PDF") }
                 }
@@ -40,7 +40,7 @@ enum PDFEngine {
                 guard let doc = PDFDocument(url: inputs[0]) else { throw MerError.failed("Cannot open PDF") }
                 var text = doc.string ?? ""
                 if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    text = try OCREngine.ocrPages(of: inputs[0], progress: ctx.progress).map { OCREngine.plainText($0) }.joined(separator: "\n\n")
+                    text = try await OCREngine.ocrPages(of: inputs[0], progress: ctx.progress).map { OCREngine.plainText($0) }.joined(separator: "\n\n")
                     if text.isEmpty { throw MerError.failed("No text found in this PDF") }
                 }
                 let tmp = try OutputNamer.makeTempDir()
