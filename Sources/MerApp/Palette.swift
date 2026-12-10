@@ -22,8 +22,16 @@ private final class KeyPanel: NSPanel {
 @MainActor
 final class PaletteController {
     static let shared = PaletteController()
+    private let notificationCenter: NotificationCenter
     private var panel: KeyPanel?
     private var model: PaletteModel?
+    private var resignKeyObserver: NSObjectProtocol?
+
+    init(notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
+    }
+
+    var hasResignKeyObserver: Bool { resignKeyObserver != nil }
 
     func present(files: [URL], pending: MerAction? = nil) {
         guard !files.isEmpty else { return }
@@ -50,14 +58,26 @@ final class PaletteController {
         NSApp.activate(ignoringOtherApps: true)
         p.makeKeyAndOrderFront(nil)
 
-        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: p, queue: .main) { [weak self] _ in
+        installResignKeyObserver(for: p)
+    }
+
+    func installResignKeyObserver(for object: AnyObject) {
+        removeResignKeyObserver()
+        resignKeyObserver = notificationCenter.addObserver(forName: NSWindow.didResignKeyNotification, object: object, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.close() }
         }
     }
 
+    private func removeResignKeyObserver() {
+        if let observer = resignKeyObserver {
+            notificationCenter.removeObserver(observer)
+            resignKeyObserver = nil
+        }
+    }
+
     func close() {
+        removeResignKeyObserver()
         if let p = panel {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: p)
             p.orderOut(nil)
         }
         panel = nil
@@ -70,22 +90,51 @@ final class PaletteModel: ObservableObject {
     enum Scope: String, CaseIterable { case all = "All", convert = "Convert", tool = "Tools" }
 
     let files: [URL]
-    @Published var query = ""
-    @Published var scope: Scope = .all
+    let headerIcon: NSImage
+    private let baseActions: [MerAction]
+    private let searchActions: (String, [MerAction]) -> [MerAction]
+    @Published var query = "" {
+        didSet {
+            if query != oldValue { refreshResults() }
+        }
+    }
+    @Published var scope: Scope = .all {
+        didSet {
+            if scope != oldValue { refreshResults() }
+        }
+    }
     @Published var selected = 0
     @Published var pending: MerAction?
     @Published var values: [String: String] = [:]
+    private(set) var results: [MerAction] = []
     var onClose: () -> Void = {}
 
-    init(files: [URL], pending: MerAction?) {
+    init(
+        files: [URL],
+        pending: MerAction?,
+        actionsProvider: ([URL]) -> [MerAction] = { ActionRegistry.shared.actions(for: $0) },
+        searchProvider: @escaping (String, [MerAction]) -> [MerAction] = { ActionRegistry.shared.search($0, in: $1) },
+        iconProvider: (URL) -> NSImage = { NSWorkspace.shared.icon(forFile: $0.path) }
+    ) {
         self.files = files
+        self.baseActions = actionsProvider(files)
+        self.searchActions = searchProvider
+        self.headerIcon = files.first.map(iconProvider) ?? NSImage()
+        refreshResults()
         if let pending { begin(pending) }
     }
 
-    var results: [MerAction] {
-        let kind: ActionKind? = scope == .convert ? .convert : (scope == .tool ? .tool : nil)
-        let base = ActionRegistry.shared.actions(for: files, kind: kind)
-        return ActionRegistry.shared.search(query, in: base)
+    private func refreshResults() {
+        let filtered: [MerAction]
+        switch scope {
+        case .all:
+            filtered = baseActions
+        case .convert:
+            filtered = baseActions.filter { $0.kind == .convert }
+        case .tool:
+            filtered = baseActions.filter { $0.kind == .tool }
+        }
+        results = searchActions(query, filtered)
     }
 
     func move(_ delta: Int) {
@@ -154,7 +203,7 @@ struct PaletteView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: model.files[0].path))
+            Image(nsImage: model.headerIcon)
                 .resizable().frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.files.count == 1 ? model.files[0].lastPathComponent : Loc.f("%d files", model.files.count))

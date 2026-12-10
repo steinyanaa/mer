@@ -90,6 +90,6 @@ public enum UsageStats {
 
 enum Accept {
     static func ext(_ exts: Set<String>) -> @Sendable (URL) -> Bool {
-        { url in !url.isDirectory && exts.contains(url.fullExt) }
+        { url in exts.contains(url.fullExt) && !url.isDirectory }
     }
 }
