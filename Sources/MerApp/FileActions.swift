@@ -94,7 +94,8 @@ final class FloatShelf {
         for url in urls {
             let panel = GlassSurfacePanel(size: CGSize(width: 132, height: 150), level: .floating)
             panel.isMovableByWindowBackground = true
-            let host = NSHostingView(rootView: FloatCard(url: url) { [weak self, weak panel] in
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            let host = NSHostingView(rootView: FloatCard(url: url, icon: icon) { [weak self, weak panel] in
                 guard let panel else { return }
                 panel.close()
                 self?.panels.removeAll { $0 === panel }
@@ -114,12 +115,13 @@ final class FloatShelf {
 
 private struct FloatCard: View {
     let url: URL
+    let icon: NSImage
     let close: () -> Void
     @State private var hover = false
 
     var body: some View {
         VStack(spacing: 6) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+            Image(nsImage: icon)
                 .resizable().frame(width: 64, height: 64)
             Text(url.lastPathComponent)
                 .font(.caption).lineLimit(2).multilineTextAlignment(.center)
