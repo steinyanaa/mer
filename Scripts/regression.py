@@ -1463,6 +1463,58 @@ conv("data.json>csv (union of keys)", "data.json", "csv", lambda t, o: (
     or expect(len(rows) == 3 and "Ann" in rows[1] and "Bob" in rows[2], f"rows {rows}"))(list(pycsv.reader(io.StringIO(o[0].read_text())))))
 
 
+@check("data.json>csv/tsv/xlsx (heterogeneous, sparse, empty rows)")
+def _(t):
+    src = t.dir / "hetero.json"
+    W(src, json.dumps([
+        {},
+        {"zebra": 1, "alpha": "first"},
+        {"alpha": "second", "middle": None, "aardvark": "late"},
+        {"beta": "fourth", "zebra": 2},
+    ]))
+    want = [
+        ["alpha", "zebra", "aardvark", "middle", "beta"],
+        ["", "", "", "", ""],
+        ["first", "1", "", "", ""],
+        ["second", "", "late", "", ""],
+        ["", "2", "", "", "fourth"],
+    ]
+    csv_out = t.ok("convert", src, "--to", "csv")[0]
+    expect(list(pycsv.reader(io.StringIO(csv_out.read_text()))) == want, f"csv differs: {csv_out.read_text()!r}")
+    tsv_out = t.ok("convert", src, "--to", "tsv")[0]
+    expect(list(pycsv.reader(io.StringIO(tsv_out.read_text()), delimiter="\t")) == want, f"tsv differs: {tsv_out.read_text()!r}")
+    xlsx_out = t.ok("convert", src, "--to", "xlsx")[0]
+    xlsx_rows = [r + [""] * (len(want[0]) - len(r)) for r in read_xlsx(xlsx_out)]
+    same_table(xlsx_rows, want)
+
+    empty = t.dir / "empty.json"
+    W(empty, "[]")
+    t.fails("convert", empty, "--to", "csv", has=("array of objects",))
+
+
+@check("data.json>csv (wide 1000x200 JSON)")
+def _(t):
+    n_rows, n_base = 1000, 198
+    base_cols = [f"c{i:03d}" for i in range(n_base)]
+    records = []
+    for r in range(n_rows):
+        row = {c: f"v{r}_{i}" for i, c in enumerate(base_cols)}
+        if r == 500:
+            row["z_late_1"] = "late_z"
+            row["a_late_0"] = "late_a"
+        records.append(row)
+    src = t.dir / "wide.json"
+    W(src, json.dumps(records))
+    out = t.ok("convert", src, "--to", "csv")[0]
+    rows = list(pycsv.reader(io.StringIO(out.read_text())))
+    want_header = base_cols + ["a_late_0", "z_late_1"]
+    expect(rows[0] == want_header, f"wide header mismatch: {rows[0][:5]}...{rows[0][-5:]}")
+    expect(len(rows) == n_rows + 1, f"expected {n_rows + 1} rows, got {len(rows)}")
+    expect(rows[1][0] == "v0_0" and rows[1][-2:] == ["", ""], f"row 0 mismatch: {rows[1][:3]} ... {rows[1][-3:]}")
+    expect(rows[501][-2:] == ["late_a", "late_z"], f"row 500 late keys mismatch: {rows[501][-3:]}")
+    expect(rows[1000][0] == "v999_0" and rows[1000][-2:] == ["", ""], f"row 999 mismatch: {rows[1000][:3]} ... {rows[1000][-3:]}")
+
+
 @check("data.csv>xlsx>csv round trip")
 def _(t):
     x = t.ok("convert", t.fx("data.csv"), "--to", "xlsx")[0]
