@@ -113,19 +113,22 @@ enum CSV {
 
 enum XLSX {
     static func read(_ url: URL) async throws -> [[String]] {
-        func entry(_ path: String) async -> Data? {
-            guard let r = try? await Shell.run("/usr/bin/unzip", ["-p", url.path, path], allowFailure: true), r.status == 0 else { return nil }
-            return r.out.data(using: .utf8)
-        }
-        var shared: [String] = []
-        if let d = await entry("xl/sharedStrings.xml") { shared = SharedStringsParser.parse(d) }
-        var sheet = await entry("xl/worksheets/sheet1.xml")
-        if sheet == nil {
-            // First sheet might not be sheet1.xml — find it.
-            let list = try await Shell.run("/usr/bin/unzip", ["-Z1", url.path]).out
-            if let name = list.split(separator: "\n").map(String.init).filter({ $0.hasPrefix("xl/worksheets/") && $0.hasSuffix(".xml") }).sorted().first {
-                sheet = await entry(name)
-            }
+        let parts = try await OfficeArchive.readEntries(
+            from: url,
+            optional: ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"]
+        )
+        let shared = parts["xl/sharedStrings.xml"].map(SharedStringsParser.parse) ?? []
+        let sheet: Data?
+        if let firstSheet = parts["xl/worksheets/sheet1.xml"] {
+            sheet = firstSheet
+        } else {
+            // First sheet might not be sheet1.xml — extract worksheets in one fallback pass.
+            sheet = try await OfficeArchive.readFirstMatching(
+                from: url,
+                pattern: "xl/worksheets/*.xml",
+                subdirectory: "xl/worksheets",
+                suffix: ".xml"
+            )
         }
         guard let sheet else { throw MerError.failed("No worksheet found in XLSX") }
         return SheetParser.parse(sheet, shared: shared)

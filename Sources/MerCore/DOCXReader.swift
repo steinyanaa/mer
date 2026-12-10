@@ -4,15 +4,15 @@ import Foundation
 /// survive (macOS's own importers ignore paragraph styles and drop hyperlinks).
 enum DOCXReader {
     static func paragraphs(from docx: URL) async -> [RichPara] {
-        func part(_ path: String) async -> Data? {
-            guard let r = try? await Shell.run("/usr/bin/unzip", ["-p", docx.path, path], allowFailure: true), r.status == 0,
-                  !r.out.isEmpty else { return nil }
-            return r.out.data(using: .utf8)
-        }
-        guard let body = await part("word/document.xml") else { return [] }
-        let styles = (await part("word/styles.xml")).map(StylesParser.parse) ?? [:]
-        let numbering = (await part("word/numbering.xml")).map(NumberingParser.parse) ?? NumberingInfo()
-        let rels = (await part("word/_rels/document.xml.rels")).map(DOCXLinks.relationships) ?? [:]
+        guard let parts = try? await OfficeArchive.readEntries(
+            from: docx,
+            required: ["word/document.xml"],
+            optional: ["word/styles.xml", "word/numbering.xml", "word/_rels/document.xml.rels"]
+        ),
+              let body = parts["word/document.xml"], !body.isEmpty else { return [] }
+        let styles = parts["word/styles.xml"].flatMap { $0.isEmpty ? nil : StylesParser.parse($0) } ?? [:]
+        let numbering = parts["word/numbering.xml"].flatMap { $0.isEmpty ? nil : NumberingParser.parse($0) } ?? NumberingInfo()
+        let rels = parts["word/_rels/document.xml.rels"].flatMap { $0.isEmpty ? nil : DOCXLinks.relationships($0) } ?? [:]
         return BodyParser.parse(body, styles: styles, numbering: numbering, rels: rels)
     }
 

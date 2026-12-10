@@ -141,11 +141,12 @@ enum MarkdownWriter {
 enum DOCXLinks {
     /// (display text, URL) pairs in document order.
     static func extract(from docx: URL) async -> [(String, String)] {
-        func part(_ path: String) async -> Data? {
-            guard let r = try? await Shell.run("/usr/bin/unzip", ["-p", docx.path, path], allowFailure: true), r.status == 0 else { return nil }
-            return r.out.data(using: .utf8)
-        }
-        guard let doc = await part("word/document.xml"), let relsData = await part("word/_rels/document.xml.rels") else { return [] }
+        guard let parts = try? await OfficeArchive.readEntries(
+            from: docx,
+            required: ["word/document.xml", "word/_rels/document.xml.rels"]
+        ),
+              let doc = parts["word/document.xml"],
+              let relsData = parts["word/_rels/document.xml.rels"] else { return [] }
         let rels = RelsParser.parse(relsData)
         return LinkParser.parse(doc).compactMap { id, text in rels[id].map { (text, $0) } }
     }
