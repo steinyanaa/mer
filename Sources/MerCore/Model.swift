@@ -40,8 +40,9 @@ public enum ActionKind: String, Codable, Sendable {
 }
 
 public struct Param: Identifiable, Sendable {
-    public enum Kind: Sendable {
+    public enum Kind: Sendable, Equatable {
         case text
+        case secret
         case number
         case choice([String])
     }
@@ -193,7 +194,12 @@ public enum OutputNamer {
     public static func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("mer-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         return dir
     }
 }

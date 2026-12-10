@@ -116,7 +116,9 @@ final class PaletteModel: ObservableObject {
     }
 
     func run(_ action: MerAction) {
-        Runner.run(action, files: files, params: values)
+        let submitted = values
+        values = [:]
+        Runner.run(action, files: files, params: submitted)
         onClose()
     }
 }
@@ -276,10 +278,17 @@ struct PaletteView: View {
             ForEach(action.params) { p in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(p.displayLabel).font(.caption).foregroundStyle(.secondary)
-                    TextField(p.displayLabel, text: Binding(get: { model.values[p.key] ?? "" }, set: { model.values[p.key] = $0 }))
-                        .textFieldStyle(.plain).padding(.horizontal, 14).padding(.vertical, 9)
-                        .glassCard(Capsule())
-                        .onSubmit { model.run(action) }
+                    let binding = Binding(get: { model.values[p.key] ?? "" }, set: { model.values[p.key] = $0 })
+                    Group {
+                        if p.kind == .secret {
+                            SecureField(p.displayLabel, text: binding)
+                        } else {
+                            TextField(p.displayLabel, text: binding)
+                        }
+                    }
+                    .textFieldStyle(.plain).padding(.horizontal, 14).padding(.vertical, 9)
+                    .glassCard(Capsule())
+                    .onSubmit { model.run(action) }
                 }
             }
             Spacer()

@@ -25,11 +25,13 @@ public struct Recipe: Codable, Sendable {
     public var batch: Bool?
     public var suffix: String?
     public var accepts: [String]?   // extra "any" matcher: ["*"] accepts every file
+    /// Optional arguments written one per line to a 0600 file in `{tmpdir}` and referenced via `{argfile}`.
+    public var argfile: [String]? = nil
 
     public struct RecipeParam: Codable, Sendable {
         public var key: String, label: String
         public var defaultValue: String?
-        public var type: String?        // "text" | "number"
+        public var type: String?        // "text" | "number" | "secret" | "password"
         /// When true, running with an empty value fails with a clear message instead of calling the tool.
         public var required: Bool?
     }
@@ -54,13 +56,26 @@ enum RecipeEngine {
         return recipes
     }
 
+    typealias CommandRunner = @Sendable (String, [String], (@Sendable (String) -> Void)?) async throws -> Void
+
+    static func paramKind(for type: String?) -> Param.Kind {
+        switch type?.lowercased() {
+        case "number":
+            return .number
+        case "secret", "password":
+            return .secret
+        default:
+            return .text
+        }
+    }
+
     static func action(for r: Recipe) -> MerAction? {
         guard Tooling.find(r.requires) != nil else { return nil }
         let inputs = Set(r.inputs.map { $0.lowercased() })
         let anything = r.accepts?.contains("*") ?? false
         let out = r.output.lowercased()
         let params = (r.params ?? []).map {
-            Param(key: $0.key, label: $0.label, kind: $0.type == "number" ? .number : .text, defaultValue: $0.defaultValue ?? "")
+            Param(key: $0.key, label: $0.label, kind: paramKind(for: $0.type), defaultValue: $0.defaultValue ?? "")
         }
         return MerAction(
             id: r.id, kind: r.kind, title: r.title, subtitle: r.subtitle, category: r.category,
@@ -73,9 +88,23 @@ enum RecipeEngine {
             work: { files, ctx in try await run(r, files: files, ctx: ctx) })
     }
 
-    static func run(_ r: Recipe, files: [URL], ctx: RunContext) async throws -> [URL] {
-        let tool = try Tooling.require(r.requires)
-        for p in r.params ?? [] where p.required == true {
+    private static func expand(_ token: String, map: [String: String], params: [Recipe.RecipeParam], ctx: RunContext) -> String {
+        var t = token
+        for (k, v) in map { t = t.replacingOccurrences(of: k, with: v) }
+        for p in params {
+            t = t.replacingOccurrences(of: "{param:\(p.key)}", with: ctx.param(p.key, default: p.defaultValue ?? ""))
+        }
+        return t
+    }
+
+    static func run(_ r: Recipe,
+                    files: [URL],
+                    ctx: RunContext,
+                    toolPath: String? = nil,
+                    runner: CommandRunner? = nil) async throws -> [URL] {
+        let tool = try toolPath ?? Tooling.require(r.requires)
+        let recipeParams = r.params ?? []
+        for p in recipeParams where p.required == true {
             if ctx.param(p.key, default: p.defaultValue ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
                 throw MerError.failed("\(p.label) is required")
             }
@@ -90,28 +119,55 @@ enum RecipeEngine {
         let collect = r.collect ?? false
         let outPath = collect ? tmp.appendingPathComponent("out." + r.output).path : finalOut.path
 
+        var map: [String: String] = [
+            "{input}": first.path, "{output}": outPath, "{outdir}": finalOut.deletingLastPathComponent().path,
+            "{tmpdir}": tmp.path, "{name}": first.baseName, "{dir}": first.deletingLastPathComponent().path,
+            "{tool}": tool,
+        ]
+
+        var argfileURL: URL?
+        defer {
+            if let argfileURL { try? FileManager.default.removeItem(at: argfileURL) }
+        }
+        if let argfileTokens = r.argfile {
+            let expandedLines = try argfileTokens.map { token -> String in
+                let value = expand(token, map: map, params: recipeParams, ctx: ctx)
+                if value.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\0" }) {
+                    throw MerError.failed("Parameter value cannot contain line breaks or NUL characters")
+                }
+                return value
+            }
+            let content = expandedLines.isEmpty ? "" : expandedLines.joined(separator: "\n") + "\n"
+            let url = tmp.appendingPathComponent("\(r.requires).args")
+            guard FileManager.default.createFile(
+                atPath: url.path,
+                contents: Data(content.utf8),
+                attributes: [.posixPermissions: 0o600]
+            ) else {
+                throw MerError.failed("Cannot create temporary argument file")
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            argfileURL = url
+            map["{argfile}"] = url.path
+        }
+
         var args: [String] = []
         for token in r.command.dropFirst(r.command.first == "{tool}" || r.command.first == r.requires ? 1 : 0) {
             if token == "{inputs}" { args += files.map(\.path); continue }
-            var t = token
-            let map: [String: String] = [
-                "{input}": first.path, "{output}": outPath, "{outdir}": finalOut.deletingLastPathComponent().path,
-                "{tmpdir}": tmp.path, "{name}": first.baseName, "{dir}": first.deletingLastPathComponent().path,
-                "{tool}": tool,
-            ]
-            for (k, v) in map { t = t.replacingOccurrences(of: k, with: v) }
-            for p in r.params ?? [] {
-                t = t.replacingOccurrences(of: "{param:\(p.key)}", with: ctx.param(p.key, default: p.defaultValue ?? ""))
-            }
-            args.append(t)
+            args.append(expand(token, map: map, params: recipeParams, ctx: ctx))
         }
 
         if r.output.isEmpty { try FileManager.default.createDirectory(at: finalOut, withIntermediateDirectories: true) }
         let progress = ctx.progress
-        try await Shell.run(tool, args, onStderr: { chunk in
+        let onStderr: @Sendable (String) -> Void = { chunk in
             // ffmpeg prints "time=00:00:12.3"; we do not know the total here, so just show activity.
             if chunk.contains("time=") { progress(0.5) }
-        })
+        }
+        if let runner {
+            try await runner(tool, args, onStderr)
+        } else {
+            try await Shell.run(tool, args, onStderr: onStderr)
+        }
 
         if collect {
             let produced = try FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)
