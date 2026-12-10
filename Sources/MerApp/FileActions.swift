@@ -121,6 +121,7 @@ private struct FloatCard: View {
         VStack(spacing: 6) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                 .resizable().frame(width: 64, height: 64)
+                .accessibilityHidden(true)
             Text(url.lastPathComponent)
                 .font(.caption).lineLimit(2).multilineTextAlignment(.center)
         }
@@ -128,10 +129,11 @@ private struct FloatCard: View {
         .frame(width: 124, height: 142)
         .glassCard(RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: true)
         .overlay(alignment: .topTrailing) {
-            if hover {
-                Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).padding(8)
-            }
+            AccessibleIconButton(Loc.t("Close"), systemImage: "xmark.circle.fill", action: close)
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+                .padding(8)
+                .opacity(hover ? 1 : 0)
         }
         .padding(GlassSurface.shadowPad)
         .onHover { hover = $0 }

@@ -156,6 +156,7 @@ struct PaletteView: View {
         HStack(spacing: 12) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: model.files[0].path))
                 .resizable().frame(width: 34, height: 34)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.files.count == 1 ? model.files[0].lastPathComponent : Loc.f("%d files", model.files.count))
                     .font(.headline).lineLimit(1).truncationMode(.middle)
@@ -165,7 +166,7 @@ struct PaletteView: View {
             }
             Spacer()
             if model.pending == nil {
-                Picker("", selection: $model.scope) {
+                Picker(Loc.t("Action scope"), selection: $model.scope) {
                     ForEach(PaletteModel.Scope.allCases, id: \.self) { Text(Loc.t($0.rawValue)).tag($0) }
                 }
                 .pickerStyle(.segmented).frame(width: 190).labelsHidden()
@@ -181,6 +182,7 @@ struct PaletteView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 TextField(Loc.t("Search formats and tools"), text: $model.query)
                     .textFieldStyle(.plain).font(.title3).focused($searchFocused)
                     .onSubmit { model.chooseSelected() }
@@ -203,6 +205,7 @@ struct PaletteView: View {
                                 row(a, selected: i == model.selected)
                                     .id(a.id)
                                     .onTapGesture { model.choose(a) }
+                                    .accessibilityAction { model.choose(a) }
                             }
                         }
                         .padding(.horizontal, 12).padding(.vertical, 4)
@@ -241,6 +244,7 @@ struct PaletteView: View {
                 .font(.system(size: 16, weight: .medium))
                 .frame(width: 28)
                 .foregroundStyle(selected ? Theme.accentDeep : Theme.accent)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(a.displayTitle).font(.body.weight(.medium))
                 if let s = a.displaySubtitle {
@@ -248,7 +252,11 @@ struct PaletteView: View {
                 }
             }
             Spacer()
-            if !a.params.isEmpty { Image(systemName: "slider.horizontal.3").font(.caption) }
+            if !a.params.isEmpty {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.caption)
+                    .accessibilityLabel(Loc.t("Requires options"))
+            }
             Text(a.category.displayTitle).font(.caption2.weight(.medium))
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(selected ? Theme.accent.opacity(0.25) : Color.secondary.opacity(0.12), in: Capsule())
@@ -264,6 +272,8 @@ struct PaletteView: View {
             }
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     // MARK: parameter form
