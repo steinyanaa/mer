@@ -65,13 +65,23 @@ public final class JobCenter: ObservableObject {
 
     public init() {}
 
+    public static func redactedParams(_ params: [String: String], for action: MerAction) -> [String: String] {
+        let secretKeys = Set(action.params.filter { $0.kind == .secret }.map(\.key))
+        guard !secretKeys.isEmpty else { return params }
+        var redacted = params
+        for key in secretKeys where redacted[key] != nil {
+            redacted[key] = redacted[key]?.isEmpty == true ? "" : "[redacted]"
+        }
+        return redacted
+    }
+
     @discardableResult
     public func submit(_ action: MerAction,
                        inputs: [URL],
                        params: [String: String] = [:],
                        policy: OutputPolicy = OutputPolicy(),
                        trashOriginals: Bool = false) -> Job {
-        let job = Job(action: action, inputs: inputs, params: params)
+        let job = Job(action: action, inputs: inputs, params: Self.redactedParams(params, for: action))
         jobs.insert(job, at: 0)
         if jobs.count > 50 { jobs = Array(jobs.prefix(50)) }
         UsageStats.record(action.id)
