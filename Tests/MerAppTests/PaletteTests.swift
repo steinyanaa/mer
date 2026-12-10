@@ -1,58 +1,73 @@
 import AppKit
 import Foundation
-import MerCore
 import XCTest
 @testable import MerApp
+@testable import MerCore
+
+private final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = 0
+
+    var value: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _value
+    }
+
+    func increment() {
+        lock.lock(); _value += 1; lock.unlock()
+    }
+}
 
 final class PaletteTests: XCTestCase {
-    private func makeAction(id: String, kind: ActionKind, title: String, category: Category = .image) -> MerAction {
+    private func makeAction(
+        id: String,
+        kind: ActionKind,
+        title: String,
+        category: Category = .image,
+        counter: CallCounter? = nil
+    ) -> MerAction {
         MerAction(
             id: id,
             kind: kind,
             title: title,
             category: category,
             engine: "test",
-            accepts: { _ in true },
+            accepts: { _ in
+                counter?.increment()
+                return true
+            },
             work: { inputs, _ in inputs }
         )
     }
 
     @MainActor
     func testPaletteModelCachesActionsIconAndResultsAcrossMoves() {
+        let acceptsCounter = CallCounter()
         let sampleActions = [
-            makeAction(id: "conv.jpg", kind: .convert, title: "JPG"),
-            makeAction(id: "conv.webp", kind: .convert, title: "WebP"),
-            makeAction(id: "tool.resize", kind: .tool, title: "Resize"),
+            makeAction(id: "conv.jpg", kind: .convert, title: "JPG", counter: acceptsCounter),
+            makeAction(id: "conv.webp", kind: .convert, title: "WebP", counter: acceptsCounter),
+            makeAction(id: "tool.resize", kind: .tool, title: "Resize", counter: acceptsCounter),
         ]
+        let registry = ActionRegistry(actions: sampleActions)
         let file = URL(fileURLWithPath: "/tmp/sample.png")
 
-        var actionsCalls = 0
-        var searchCalls = 0
         var iconCalls = 0
 
         let model = PaletteModel(
             files: [file],
             pending: nil,
-            actionsProvider: { _ in
-                actionsCalls += 1
-                return sampleActions
-            },
-            searchProvider: { query, actions in
-                searchCalls += 1
-                return ActionRegistry.shared.search(query, in: actions)
-            },
+            registry: registry,
             iconProvider: { _ in
                 iconCalls += 1
                 return NSImage()
             }
         )
 
-        XCTAssertEqual(actionsCalls, 1)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
         XCTAssertEqual(iconCalls, 1)
-        XCTAssertEqual(searchCalls, 1)
         XCTAssertEqual(model.results.map(\.id), ["conv.jpg", "conv.webp", "tool.resize"])
 
-        // Arrow navigation and repeated reads must not recompute actions, icon, or search results.
+        // Arrow navigation and repeated reads must not recompute actions or icon.
         model.move(1)
         XCTAssertEqual(model.selected, 1)
         model.move(1)
@@ -62,40 +77,36 @@ final class PaletteTests: XCTestCase {
         model.move(-1)
         XCTAssertEqual(model.selected, 2)
         _ = model.results
-        XCTAssertEqual(actionsCalls, 1)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
         XCTAssertEqual(iconCalls, 1)
-        XCTAssertEqual(searchCalls, 1)
 
         // Setting the same query value is a no-op.
         model.query = ""
-        XCTAssertEqual(searchCalls, 1)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
+        XCTAssertEqual(model.results.count, 3)
 
-        // Changing query refreshes cached results without reloading baseActions.
+        // Changing query refreshes cached results without reloading actions from registry.
         model.query = "jpg"
-        XCTAssertEqual(actionsCalls, 1)
-        XCTAssertEqual(searchCalls, 2)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
         XCTAssertEqual(model.results.map(\.id), ["conv.jpg"])
 
         model.query = ""
-        XCTAssertEqual(searchCalls, 3)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
         XCTAssertEqual(model.results.count, 3)
 
-        // Changing scope filters cached baseActions in memory.
+        // Changing scope serves from pre-partitioned cached arrays without reloading actions.
         model.scope = .convert
-        XCTAssertEqual(actionsCalls, 1)
-        XCTAssertEqual(searchCalls, 4)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
         XCTAssertEqual(model.results.map(\.id), ["conv.jpg", "conv.webp"])
 
         model.scope = .tool
-        XCTAssertEqual(actionsCalls, 1)
-        XCTAssertEqual(searchCalls, 5)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
         XCTAssertEqual(model.results.map(\.id), ["tool.resize"])
 
         model.cycleScope()
         XCTAssertEqual(model.scope, .all)
         XCTAssertEqual(model.selected, 0)
-        XCTAssertEqual(actionsCalls, 1)
-        XCTAssertEqual(searchCalls, 6)
+        XCTAssertEqual(acceptsCounter.value, sampleActions.count)
         XCTAssertEqual(model.results.count, 3)
     }
 

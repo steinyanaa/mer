@@ -21,8 +21,10 @@ enum AudioEngine {
             list.append(MerAction(
                 id: "convert.audio.\(t.ext)", kind: .convert, title: t.title,
                 category: .audio, symbol: "waveform", engine: "afconvert",
-                accepts: { url in !url.isDirectory && url.fullExt != t.ext && inputExts.contains(url.fullExt)
-                    && !(t.ext == "aiff" && url.fullExt == "aif") },
+                accepts: { meta in
+                    inputExts.contains(meta.fullExt) && !meta.isDirectory && meta.fullExt != t.ext
+                        && !(t.ext == "aiff" && meta.fullExt == "aif")
+                },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: t.ext, policy: ctx.policy)
                     try await Shell.run("/usr/bin/afconvert", t.args + [inputs[0].path, out.path])

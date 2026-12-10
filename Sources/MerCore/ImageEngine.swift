@@ -47,10 +47,10 @@ enum ImageEngine {
             list.append(MerAction(
                 id: "convert.image.\(t.ext)", kind: .convert, title: t.title,
                 category: .image, symbol: "photo", engine: "ImageIO",
-                accepts: { url in
-                    !url.isDirectory && url.fullExt != t.ext && !(t.ext == "jpg" && url.fullExt == "jpeg")
-                        && inputExts.contains(url.fullExt)
-                        && !(url.fullExt == "ico" && t.ext == "ico") && !(url.fullExt == "icns" && t.ext == "icns")
+                accepts: { meta in
+                    inputExts.contains(meta.fullExt) && !meta.isDirectory
+                        && meta.fullExt != t.ext && !(t.ext == "jpg" && meta.fullExt == "jpeg")
+                        && !(meta.fullExt == "ico" && t.ext == "ico") && !(meta.fullExt == "icns" && t.ext == "icns")
                 },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: t.ext, policy: ctx.policy)
@@ -70,7 +70,7 @@ enum ImageEngine {
             }))
 
         // MARK: tools
-        let editable: @Sendable (URL) -> Bool = { rasterExts.contains($0.fullExt) && !$0.isDirectory }
+        let editable: @Sendable (FileMetadata) -> Bool = { rasterExts.contains($0.fullExt) && !$0.isDirectory }
 
         list.append(tool("resize50", "Resize 50%", "arrow.down.right.and.arrow.up.left", editable, scale: 0.5) { $0 })
         list.append(MerAction(
@@ -125,7 +125,7 @@ enum ImageEngine {
     }
 
     private static func tool(_ key: String, _ title: String, _ symbol: String,
-                             _ accepts: @escaping @Sendable (URL) -> Bool,
+                             _ accepts: @escaping @Sendable (FileMetadata) -> Bool,
                              scale: Double? = nil,
                              _ op: @escaping @Sendable (CGImage) -> CGImage) -> MerAction {
         MerAction(

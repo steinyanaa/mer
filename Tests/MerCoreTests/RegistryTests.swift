@@ -14,9 +14,9 @@ final class RegistryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.createFile(atPath: upperJpg.path, contents: Data()))
         XCTAssertTrue(FileManager.default.createFile(atPath: tarGz.path, contents: Data()))
 
-        XCTAssertTrue(Accept.ext(["png"])(png))
-        XCTAssertTrue(Accept.ext(["jpg"])(upperJpg))
-        XCTAssertTrue(Accept.ext(["tar.gz"])(tarGz))
+        XCTAssertTrue(Accept.ext(["png"])(FileMetadata(url: png)))
+        XCTAssertTrue(Accept.ext(["jpg"])(FileMetadata(url: upperJpg)))
+        XCTAssertTrue(Accept.ext(["tar.gz"])(FileMetadata(url: tarGz)))
     }
 
     func testAcceptExtRejectsDirectoriesWithMatchingExtensions() throws {
@@ -28,8 +28,8 @@ final class RegistryTests: XCTestCase {
         try FileManager.default.createDirectory(at: pngDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: tarGzDir, withIntermediateDirectories: true)
 
-        XCTAssertFalse(Accept.ext(["png"])(pngDir))
-        XCTAssertFalse(Accept.ext(["tar.gz"])(tarGzDir))
+        XCTAssertFalse(Accept.ext(["png"])(FileMetadata(url: pngDir)))
+        XCTAssertFalse(Accept.ext(["tar.gz"])(FileMetadata(url: tarGzDir)))
     }
 
     func testAcceptExtRejectsNonMatchingExtensions() throws {
@@ -44,9 +44,9 @@ final class RegistryTests: XCTestCase {
         let nonexistent = dir.appendingPathComponent("missing.txt")
 
         let pngAccept = Accept.ext(["png"])
-        XCTAssertFalse(pngAccept(txtFile))
-        XCTAssertFalse(pngAccept(txtDir))
-        XCTAssertFalse(pngAccept(nonexistent))
+        XCTAssertFalse(pngAccept(FileMetadata(url: txtFile)))
+        XCTAssertFalse(pngAccept(FileMetadata(url: txtDir)))
+        XCTAssertFalse(pngAccept(FileMetadata(url: nonexistent)))
     }
 
     func testFilteringBaseActionsByKindMatchesRegistryKindQuery() throws {
