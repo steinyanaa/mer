@@ -39,26 +39,26 @@ extension BuiltinRecipes {
         let ins = ["md", "markdown", "html", "htm", "docx", "odt", "epub", "rst", "tex", "org"]
         let titleFilter = defaultTitleFilterPath().map { ["--lua-filter", $0] } ?? []
 
-        // Text writers: `-s` keeps the document title/author (otherwise they are dropped), `--wrap=none`
-        // avoids hard-wrapping paragraphs at 72 columns, and images in DOCX/ODT/EPUB sources are
-        // extracted next to the output (only created when the source actually contains images).
-        let text = ["-s", "--wrap=none", "--extract-media={outdir}/{name}_media"]
+        // Text writers: `-s` keeps the document title/author (otherwise they are dropped), and
+        // `--wrap=none` avoids hard-wrapping paragraphs at 72 columns.
+        // `--extract-media` is omitted because it is incompatible with `--sandbox`.
+        let text = ["-s", "--wrap=none"]
 
         let targets: [(String, String, [String])] = [
             ("md", "Markdown", ["-t", "gfm"] + text),
             ("docx", "DOCX", []),
             ("epub", "EPUB", titleFilter),
-            ("html", "HTML", ["-s", "--embed-resources"]),
+            ("html", "HTML", ["-s"]),
             ("odt", "ODT", []),
             ("rst", "reStructuredText", text),
             ("tex", "LaTeX", text),
-            ("txt", "TXT", ["-t", "plain", "-s", "--wrap=none"]),   // plain text has no images to extract
+            ("txt", "TXT", ["-t", "plain"] + text),
         ]
         return targets.map { ext, title, extra in
             Recipe(id: "pandoc.\(ext)", title: title, subtitle: nil, kind: .convert, category: .document,
                    symbol: "doc.text", inputs: ins, output: ext, requires: "pandoc",
-                   // --resource-path: relative image links resolve against the source's folder, not the cwd.
-                   command: ["{tool}", "{input}", "--resource-path={dir}"] + extra + ["-o", "{output}"],
+                   // --sandbox isolates Pandoc from external file I/O and network requests.
+                   command: ["{tool}", "--sandbox", "{input}"] + extra + ["-o", "{output}"],
                    params: nil, collect: false, batch: false, suffix: nil, accepts: nil)
         }
     }

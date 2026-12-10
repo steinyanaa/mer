@@ -1445,6 +1445,89 @@ def _(t):
 conv("pandoc.md>rst", "notes.md", "rst", v_text("Mer Test Document", "Apples", "https://example.com/mer", "====="), needs="pandoc")
 conv("pandoc.md>tex", "notes.md", "tex", v_text("\\section{Mer Test Document}", "\\href{https://example.com/mer}"), needs="pandoc")
 
+
+@check("pandoc.epub succeeds under sandbox (with defaultTitleFilter)")
+def _(t):
+    t.need_engine("pandoc")
+    out = t.ok("run", "pandoc.epub", t.fx("notes.md"))[0]
+    z = zip_of(out)
+    text = b"".join(z.read(n) for n in z.namelist() if n.endswith(".xhtml"))
+    expect(b"Mer Test Document" in text and b"Apples" in text, "EPUB content missing")
+
+
+@check("pandoc.sandbox blocks include directives (rst/tex)")
+def _(t):
+    t.need_engine("pandoc")
+    secret_token = "MER_SANDBOX_SECRET_TOKEN"
+    secret_txt = t.dir / "secret.txt"
+    secret_txt.write_text(secret_token + "\n", encoding="utf-8")
+    secret_tex = t.dir / "secret.tex"
+    secret_tex.write_text(secret_token + "\n", encoding="utf-8")
+
+    rst_src = t.dir / "include_rst.rst"
+    rst_src.write_text(f"Title\n=====\n\n.. include:: {secret_txt.as_posix()}\n", encoding="utf-8")
+    tex_src = t.dir / "include_tex.tex"
+    tex_src.write_text(f"\\documentclass{{article}}\n\\begin{{document}}\n\\input{{{secret_tex.as_posix()}}}\n\\end{{document}}\n", encoding="utf-8")
+
+    for src in (rst_src, tex_src):
+        r = t.mer("run", "pandoc.html", src)
+        if r.rc == 0:
+            expect(r.outs, f"no output path printed: {r}")
+            html = r.outs[0].read_text(encoding="utf-8", errors="replace")
+            expect(secret_token not in html, f"{src.name}: sandbox leaked included file contents")
+        else:
+            expect(r.rc == 1, f"{src.name}: expected clean failure (exit 1): {r}")
+
+
+@check("pandoc.html does not fetch remote or embed file:// images")
+def _(t):
+    t.need_engine("pandoc")
+    import http.server
+
+    hits = []
+    remote_token = "MER_REMOTE_SECRET_TOKEN"
+    local_token = "MER_LOCAL_IMG_SECRET_TOKEN"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            body = f"<svg xmlns='http://www.w3.org/2000/svg'><text>{remote_token}</text></svg>".encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        local_svg = t.dir / "secret.svg"
+        local_svg.write_text(f"<svg xmlns='http://www.w3.org/2000/svg'><text>{local_token}</text></svg>\n", encoding="utf-8")
+        doc = t.dir / "refs.md"
+        doc.write_text(
+            "# Sandbox Image Test\n\n"
+            f"![file-uri]({local_svg.as_uri()})\n\n"
+            "![sibling](secret.svg)\n\n"
+            f"![remote](http://127.0.0.1:{port}/probe.svg)\n",
+            encoding="utf-8",
+        )
+        out = t.ok("run", "pandoc.html", doc)[0]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    expect(hits == [], f"pandoc made unexpected HTTP requests: {hits}")
+    html = out.read_text(encoding="utf-8", errors="replace")
+    expect("Sandbox Image Test" in html, "HTML missing normal document content")
+    expect("data:" not in html, "HTML unexpectedly embedded a data: URI")
+    expect(local_token not in html and remote_token not in html, "HTML unexpectedly embedded external image content")
+
 # ---- spreadsheets / data ---------------------------------------------------------------------------------------
 csv_rows = list(pycsv.reader(io.StringIO(CSV_TEXT)))
 conv("data.csv>xlsx (shared strings, unicode, quotes)", "data.csv", "xlsx", lambda t, o: same_table(read_xlsx(o[0]), csv_rows), v_magic(b"PK"))
