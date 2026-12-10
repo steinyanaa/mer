@@ -120,17 +120,17 @@ enum ArchiveEngine {
             work: { inputs, ctx in
                 let dir = inputs[0].deletingLastPathComponent()
                 let out = OutputNamer.unique(dir: ctx.policy.directory ?? dir, base: "Archive", ext: "zip")
-                // zip stores paths relative to cwd, so files from different folders are staged via symlinks.
+                // zip stores paths relative to cwd, so inputs are staged by copying (APFS clone) without dereferencing symlinks.
                 let tmp = try OutputNamer.makeTempDir()
                 defer { try? FileManager.default.removeItem(at: tmp) }
                 var names: [String] = []
                 for url in inputs {
                     var name = url.lastPathComponent, n = 2
                     while names.contains(name) { name = "\(n)-\(url.lastPathComponent)"; n += 1 }
-                    try FileManager.default.createSymbolicLink(at: tmp.appendingPathComponent(name), withDestinationURL: url)
+                    try FileManager.default.copyItem(at: url, to: tmp.appendingPathComponent(name))
                     names.append(name)
                 }
-                try await Shell.run("/usr/bin/zip", ["-r", "-X", "-q", out.path] + names, cwd: tmp)
+                try await Shell.run("/usr/bin/zip", ["-r", "-y", "-X", "-q", out.path] + names, cwd: tmp)
                 ZipFix.markUTF8Names(out)
                 return [out]
             }))
@@ -145,16 +145,78 @@ enum ArchiveEngine {
             } else {
                 try await Shell.run("/usr/bin/tar", ["-xf", archive.path, "-C", dir.path])
             }
+            // Plain .gz/.bz2/.xz hold a single file; tar -xf cannot unpack those to a directory.
+            if (try? FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty) == true,
+               ["gz", "bz2", "xz"].contains(archive.fullExt) {
+                let tool = ["gz": "/usr/bin/gunzip", "bz2": "/usr/bin/bunzip2", "xz": "/usr/bin/unxz"][archive.fullExt]!
+                let out = dir.appendingPathComponent(archive.baseName)
+                try await Shell.run("/bin/sh", ["-c", "\"$0\" -c \"$1\" > \"$2\"", tool, archive.path, out.path])
+            }
+            try validateExtractedSymlinks(in: dir)
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error
         }
-        // Plain .gz/.bz2/.xz hold a single file; tar -xf cannot unpack those to a directory.
-        if (try? FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty) == true,
-           ["gz", "bz2", "xz"].contains(archive.fullExt) {
-            let tool = ["gz": "/usr/bin/gunzip", "bz2": "/usr/bin/bunzip2", "xz": "/usr/bin/unxz"][archive.fullExt]!
-            let out = dir.appendingPathComponent(archive.baseName)
-            try await Shell.run("/bin/sh", ["-c", "\"$0\" -c \"$1\" > \"$2\"", tool, archive.path, out.path])
+    }
+
+    private static func validateExtractedSymlinks(in dir: URL) throws {
+        let fm = FileManager.default
+        let root = dir.resolvingSymlinksInPath().standardizedFileURL
+        let rootPath = root.path.count > 1 && root.path.hasSuffix("/") ? String(root.path.dropLast()) : root.path
+        let rootPrefix = rootPath == "/" ? "/" : rootPath + "/"
+
+        func isInsideRoot(_ url: URL) -> Bool {
+            var p = url.standardizedFileURL.path
+            if p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+            return p == rootPath || p.hasPrefix(rootPrefix)
+        }
+
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: nil, options: []) else {
+            return
+        }
+
+        for case let item as URL in enumerator {
+            let attrs = try fm.attributesOfItem(atPath: item.path)
+            guard (attrs[.type] as? FileAttributeType) == .typeSymbolicLink else { continue }
+
+            let relPath = item.path.hasPrefix(rootPrefix) ? String(item.path.dropFirst(rootPrefix.count)) : item.lastPathComponent
+            let initialTarget = try fm.destinationOfSymbolicLink(atPath: item.path)
+            if initialTarget.hasPrefix("/") {
+                throw MerError.failed("Archive contains unsafe symlink pointing outside extraction directory: \(relPath)")
+            }
+
+            var current = item.deletingLastPathComponent().standardizedFileURL
+            var remaining = initialTarget.split(separator: "/").map(String.init)
+            var hops = 0
+
+            while !remaining.isEmpty {
+                let comp = remaining.removeFirst()
+                if comp.isEmpty || comp == "." { continue }
+                if comp == ".." {
+                    current = current.deletingLastPathComponent().standardizedFileURL
+                    if !isInsideRoot(current) {
+                        throw MerError.failed("Archive contains unsafe symlink pointing outside extraction directory: \(relPath)")
+                    }
+                    continue
+                }
+                current = current.appendingPathComponent(comp).standardizedFileURL
+                if !isInsideRoot(current) {
+                    throw MerError.failed("Archive contains unsafe symlink pointing outside extraction directory: \(relPath)")
+                }
+                if let nextAttrs = try? fm.attributesOfItem(atPath: current.path),
+                   (nextAttrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+                    hops += 1
+                    if hops > 40 {
+                        throw MerError.failed("Archive contains cyclic symlink: \(relPath)")
+                    }
+                    let nextTarget = try fm.destinationOfSymbolicLink(atPath: current.path)
+                    if nextTarget.hasPrefix("/") {
+                        throw MerError.failed("Archive contains unsafe symlink pointing outside extraction directory: \(relPath)")
+                    }
+                    current = current.deletingLastPathComponent().standardizedFileURL
+                    remaining.insert(contentsOf: nextTarget.split(separator: "/").map(String.init), at: 0)
+                }
+            }
         }
     }
 
@@ -163,7 +225,7 @@ enum ArchiveEngine {
         let name = source.lastPathComponent
         switch ext {
         case "zip":
-            try await Shell.run("/usr/bin/zip", ["-r", "-X", "-q", out.path, name], cwd: parent)
+            try await Shell.run("/usr/bin/zip", ["-r", "-y", "-X", "-q", out.path, name], cwd: parent)
             ZipFix.markUTF8Names(out)
         case "tar.gz": try await Shell.run("/usr/bin/tar", ["-czf", out.path, "-C", parent.path, name])
         case "tar": try await Shell.run("/usr/bin/tar", ["-cf", out.path, "-C", parent.path, name])
