@@ -178,35 +178,76 @@ enum ArchiveEngine {
 /// contain non-ASCII bytes (the bytes are already UTF-8), in both the local headers and the central directory.
 enum ZipFix {
     static func markUTF8Names(_ url: URL) {
-        guard var data = try? Data(contentsOf: url), data.count > 22 else { return }
-        func u16(_ o: Int) -> Int { Int(data[o]) | Int(data[o + 1]) << 8 }
-        func u32(_ o: Int) -> Int { u16(o) | u16(o + 2) << 16 }
-        func set(_ o: Int) { data[o + 1] |= 0x08 }   // bit 11 = 0x0800: the HIGH byte of the little-endian flags (low byte 0x08 would be bit 3)
+        do {
+            let fh = try FileHandle(forUpdating: url)
+            defer { try? fh.close() }
 
-        // end-of-central-directory record
-        var eocd = -1
-        var i = data.count - 22
-        while i >= max(0, data.count - 22 - 65_535) {
-            if u32(i) == 0x0605_4b50 { eocd = i; break }
-            i -= 1
-        }
-        guard eocd >= 0 else { return }
-        let count = u16(eocd + 10), cdStart = u32(eocd + 16)
-        guard cdStart != 0xFFFF_FFFF else { return }                  // zip64: leave untouched
+            let fileSize = try fh.seekToEnd()
+            guard fileSize >= 22 else { return }
 
-        var pos = cdStart
-        var changed = false
-        for _ in 0..<count {
-            guard pos + 46 <= data.count, u32(pos) == 0x0201_4b50 else { break }
-            let nameLen = u16(pos + 28), extraLen = u16(pos + 30), commentLen = u16(pos + 32), local = u32(pos + 42)
-            let name = data[(pos + 46)..<(pos + 46 + nameLen)]
-            if name.contains(where: { $0 >= 0x80 }) {
-                set(pos + 8)
-                if local + 8 <= data.count, u32(local) == 0x0403_4b50 { set(local + 6) }
-                changed = true
+            func u16(_ d: Data, _ o: Int) -> UInt16 {
+                UInt16(d[d.startIndex + o]) | (UInt16(d[d.startIndex + o + 1]) << 8)
             }
-            pos += 46 + nameLen + extraLen + commentLen
+            func u32(_ d: Data, _ o: Int) -> UInt32 {
+                UInt32(u16(d, o)) | (UInt32(u16(d, o + 2)) << 16)
+            }
+
+            // end-of-central-directory record lies within the last min(fileSize, 65_557) bytes
+            let tailSize = min(fileSize, UInt64(65_557))
+            try fh.seek(toOffset: fileSize - tailSize)
+            guard let tail = try fh.read(upToCount: Int(tailSize)), tail.count >= 22 else { return }
+
+            var eocd = -1
+            var i = tail.count - 22
+            while i >= 0 {
+                if u32(tail, i) == 0x0605_4b50 { eocd = i; break }
+                i -= 1
+            }
+            guard eocd >= 0 else { return }
+
+            let count = Int(u16(tail, eocd + 10))
+            let cdSize = UInt64(u32(tail, eocd + 12))
+            let cdStart = UInt64(u32(tail, eocd + 16))
+            guard count != 0xFFFF, cdStart != 0xFFFF_FFFF, cdSize != 0xFFFF_FFFF else { return }   // zip64: leave untouched
+            guard count > 0, cdSize > 0, cdStart <= fileSize, cdSize <= fileSize - cdStart, cdSize <= UInt64(Int.max) else { return }
+
+            try fh.seek(toOffset: cdStart)
+            guard let cd = try fh.read(upToCount: Int(cdSize)), cd.count == Int(cdSize) else { return }
+
+            var pos = 0
+            for _ in 0..<count {
+                guard pos + 46 <= cd.count, u32(cd, pos) == 0x0201_4b50 else { break }
+                let nameLen = Int(u16(cd, pos + 28))
+                let extraLen = Int(u16(cd, pos + 30))
+                let commentLen = Int(u16(cd, pos + 32))
+                let local = UInt64(u32(cd, pos + 42))
+                let entrySize = 46 + nameLen + extraLen + commentLen
+                guard pos + entrySize <= cd.count else { break }
+
+                let nameStart = cd.startIndex + pos + 46
+                let name = cd[nameStart..<(nameStart + nameLen)]
+                if name.contains(where: { $0 >= 0x80 }) {
+                    // bit 11 = 0x0800: the HIGH byte of the little-endian flags (low byte 0x08 would be bit 3)
+                    let cdFlag = cd[cd.startIndex + pos + 9]
+                    if (cdFlag & 0x08) == 0 {
+                        try fh.seek(toOffset: cdStart + UInt64(pos + 9))
+                        try fh.write(contentsOf: Data([cdFlag | 0x08]))
+                    }
+                    if local != 0xFFFF_FFFF, local + 8 <= fileSize {
+                        try fh.seek(toOffset: local)
+                        if let lh = try fh.read(upToCount: 8), lh.count == 8, u32(lh, 0) == 0x0403_4b50 {
+                            let localFlag = lh[lh.startIndex + 7]
+                            if (localFlag & 0x08) == 0 {
+                                try fh.seek(toOffset: local + 7)
+                                try fh.write(contentsOf: Data([localFlag | 0x08]))
+                            }
+                        }
+                    }
+                }
+                pos += entrySize
+            }
+        } catch {
+            return
         }
-        if changed { try? data.write(to: url) }
     }
 }

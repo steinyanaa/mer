@@ -154,6 +154,23 @@ enum TextPDF {
 // MARK: - Minimal Markdown → HTML
 
 enum MarkdownRenderer {
+    private static let headingRegex = try! NSRegularExpression(pattern: #"^(#{1,6})\s+(.*)$"#)
+    private static let hrRegex = try! NSRegularExpression(pattern: #"^(\*{3,}|-{3,}|_{3,})$"#)
+    private static let blockquoteRegex = try! NSRegularExpression(pattern: #"^>\s?(.*)$"#)
+    private static let ulRegex = try! NSRegularExpression(pattern: #"^[-*+]\s+(.*)$"#)
+    private static let olRegex = try! NSRegularExpression(pattern: #"^\d+[.)]\s+(.*)$"#)
+
+    private static let inlineRules: [(NSRegularExpression, String)] = [
+        (try! NSRegularExpression(pattern: #"!\[([^\]]*)\]\(([^)]+)\)"#), "<img alt=\"$1\" src=\"$2\"/>"),
+        (try! NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#), "<a href=\"$2\">$1</a>"),
+        (try! NSRegularExpression(pattern: #"`([^`]+)`"#), "<code>$1</code>"),
+        (try! NSRegularExpression(pattern: #"\*\*([^*]+)\*\*"#), "<strong>$1</strong>"),
+        (try! NSRegularExpression(pattern: #"__([^_]+)__"#), "<strong>$1</strong>"),
+        (try! NSRegularExpression(pattern: #"\*([^*]+)\*"#), "<em>$1</em>"),
+        (try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9])_([^_]+)_(?![A-Za-z0-9])"#), "<em>$1</em>"),
+        (try! NSRegularExpression(pattern: #"~~([^~]+)~~"#), "<del>$1</del>"),
+    ]
+
     static func html(_ source: String, title: String) -> String {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var out: [String] = []
@@ -182,18 +199,18 @@ enum MarkdownRenderer {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { flushParagraph(); closeList(); continue }
 
-            if let m = line.firstMatch(#"^(#{1,6})\s+(.*)$"#) {
+            if let m = line.firstMatch(headingRegex) {
                 flushParagraph(); closeList()
                 out.append("<h\(m[1].count)>\(inline(m[2]))</h\(m[1].count)>")
-            } else if line.firstMatch(#"^(\*{3,}|-{3,}|_{3,})$"#) != nil {
+            } else if line.firstMatch(hrRegex) != nil {
                 flushParagraph(); closeList(); out.append("<hr/>")
-            } else if let m = line.firstMatch(#"^>\s?(.*)$"#) {
+            } else if let m = line.firstMatch(blockquoteRegex) {
                 flushParagraph(); closeList(); out.append("<blockquote>\(inline(m[1]))</blockquote>")
-            } else if let m = line.firstMatch(#"^[-*+]\s+(.*)$"#) {
+            } else if let m = line.firstMatch(ulRegex) {
                 flushParagraph()
                 if listKind != "ul" { closeList(); out.append("<ul>"); listKind = "ul" }
                 out.append("<li>\(inline(m[1]))</li>")
-            } else if let m = line.firstMatch(#"^\d+[.)]\s+(.*)$"#) {
+            } else if let m = line.firstMatch(olRegex) {
                 flushParagraph()
                 if listKind != "ol" { closeList(); out.append("<ol>"); listKind = "ol" }
                 out.append("<li>\(inline(m[1]))</li>")
@@ -225,18 +242,8 @@ enum MarkdownRenderer {
 
     static func inline(_ text: String) -> String {
         var s = escape(text)
-        let rules: [(String, String)] = [
-            (#"!\[([^\]]*)\]\(([^)]+)\)"#, "<img alt=\"$1\" src=\"$2\"/>"),
-            (#"\[([^\]]+)\]\(([^)]+)\)"#, "<a href=\"$2\">$1</a>"),
-            (#"`([^`]+)`"#, "<code>$1</code>"),
-            (#"\*\*([^*]+)\*\*"#, "<strong>$1</strong>"),
-            (#"__([^_]+)__"#, "<strong>$1</strong>"),
-            (#"\*([^*]+)\*"#, "<em>$1</em>"),
-            (#"(?<![A-Za-z0-9])_([^_]+)_(?![A-Za-z0-9])"#, "<em>$1</em>"),
-            (#"~~([^~]+)~~"#, "<del>$1</del>"),
-        ]
-        for (pattern, template) in rules {
-            s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        for (regex, template) in inlineRules {
+            s = regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: template)
         }
         return s
     }
@@ -244,11 +251,16 @@ enum MarkdownRenderer {
 
 extension String {
     /// Returns capture groups (index 0 = whole match) of the first match.
-    func firstMatch(_ pattern: String) -> [String]? {
-        guard let re = try? NSRegularExpression(pattern: pattern),
-              let m = re.firstMatch(in: self, range: NSRange(startIndex..., in: self)) else { return nil }
+    func firstMatch(_ regex: NSRegularExpression) -> [String]? {
+        guard let m = regex.firstMatch(in: self, range: NSRange(startIndex..., in: self)) else { return nil }
         return (0..<m.numberOfRanges).map { i in
             Range(m.range(at: i), in: self).map { String(self[$0]) } ?? ""
         }
+    }
+
+    /// Returns capture groups (index 0 = whole match) of the first match.
+    func firstMatch(_ pattern: String) -> [String]? {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return firstMatch(re)
     }
 }

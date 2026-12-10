@@ -154,13 +154,19 @@ enum ImageEngine {
         var options: [CFString: Any] = [:]
         if target.lossy { options[kCGImageDestinationLossyCompressionQuality] = target.defaultQuality }
 
-        let needsFlatten: Bool = {
-            guard target.opaqueOnly, let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return false }
-            return hasAlpha(img)
-        }()
+        var flattened: CGImage?
+        if target.opaqueOnly {
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+            let propHasAlpha = props?[kCGImagePropertyHasAlpha] as? Bool
+            if propHasAlpha != false {
+                if let img = orientedImage(src), hasAlpha(img) {
+                    guard let flat = flatten(img) else { throw MerError.failed("Image decode failed") }
+                    flattened = flat
+                }
+            }
+        }
 
-        if needsFlatten {
-            guard let img = orientedImage(src), let flat = flatten(img) else { throw MerError.failed("Image decode failed") }
+        if let flat = flattened {
             CGImageDestinationAddImage(dest, flat, options as CFDictionary)
         } else {
             for i in 0..<frames {

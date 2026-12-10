@@ -43,14 +43,75 @@ public final class Job: ObservableObject, Identifiable {
 
 private actor Gate {
     private var free: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    init(_ n: Int) { free = n }
-    func acquire() async {
-        if free > 0 { free -= 1; return }
-        await withCheckedContinuation { waiters.append($0) }
+    private var waiters: [(id: UUID, cont: CheckedContinuation<Void, Error>)] = []
+
+    init(_ n: Int) { free = max(1, n) }
+
+    func acquire() async throws {
+        try Task.checkCancellation()
+        if free > 0 {
+            free -= 1
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else if free > 0 {
+                    free -= 1
+                    cont.resume()
+                } else {
+                    waiters.append((id, cont))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
     }
+
+    private func cancelWaiter(_ id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let waiter = waiters.remove(at: idx)
+            waiter.cont.resume(throwing: CancellationError())
+        }
+    }
+
     func release() {
-        if waiters.isEmpty { free += 1 } else { waiters.removeFirst().resume() }
+        if waiters.isEmpty {
+            free += 1
+        } else {
+            waiters.removeFirst().cont.resume()
+        }
+    }
+}
+
+@MainActor
+private final class ProgressTracker {
+    private var unitProgress: [Double]
+    private let job: Job
+
+    init(count: Int, job: Job) {
+        self.unitProgress = Array(repeating: 0.0, count: count)
+        self.job = job
+    }
+
+    func markRunning() {
+        if job.state == .queued {
+            job.state = .running
+        }
+    }
+
+    func update(unit index: Int, value: Double) {
+        guard index < unitProgress.count else { return }
+        let clamped = min(max(value, 0.0), 1.0)
+        if clamped > unitProgress[index] {
+            unitProgress[index] = clamped
+            let total = unitProgress.reduce(0.0, +) / Double(unitProgress.count)
+            if total > job.progress {
+                job.progress = total
+            }
+        }
     }
 }
 
@@ -61,7 +122,8 @@ public final class JobCenter: ObservableObject {
     @Published public private(set) var jobs: [Job] = []
     public var onJobFinished: ((Job) -> Void)?
 
-    private let gate = Gate(2)
+    private static let concurrencyLimit = max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
+    private let gate = Gate(concurrencyLimit)
 
     public init() {}
 
@@ -77,24 +139,42 @@ public final class JobCenter: ObservableObject {
         UsageStats.record(action.id)
 
         job.task = Task { [gate] in
-            await gate.acquire()
-            defer { Task { await gate.release() } }
             if Task.isCancelled { job.state = .cancelled; self.finish(job); return }
-            job.state = .running
 
             let units = action.batch ? [inputs] : inputs.map { [$0] }
-            var outputs: [URL] = []
+            let tracker = ProgressTracker(count: units.count, job: job)
+            var ordered = Array(repeating: [URL](), count: units.count)
             do {
-                for (i, unit) in units.enumerated() {
-                    try Task.checkCancellation()
-                    let base = Double(i) / Double(units.count)
-                    let span = 1.0 / Double(units.count)
-                    let ctx = RunContext(policy: policy, params: params) { p in
-                        Task { @MainActor in job.progress = base + p * span }
+                if units.isEmpty {
+                    job.state = .running
+                } else {
+                    try await withThrowingTaskGroup(of: (Int, [URL]).self) { group in
+                        for (index, unit) in units.enumerated() {
+                            group.addTask {
+                                try await gate.acquire()
+                                let unitOutputs: [URL]
+                                do {
+                                    try Task.checkCancellation()
+                                    await tracker.markRunning()
+                                    let ctx = RunContext(policy: policy, params: params) { p in
+                                        Task { @MainActor in tracker.update(unit: index, value: p) }
+                                    }
+                                    unitOutputs = try await action.work(unit, ctx)
+                                } catch {
+                                    await gate.release()
+                                    throw error
+                                }
+                                await gate.release()
+                                await tracker.update(unit: index, value: 1.0)
+                                return (index, unitOutputs)
+                            }
+                        }
+                        for try await (index, unitOutputs) in group {
+                            ordered[index] = unitOutputs
+                        }
                     }
-                    outputs += try await action.work(unit, ctx)
-                    job.progress = Double(i + 1) / Double(units.count)
                 }
+                let outputs = ordered.flatMap { $0 }
                 job.outputs = outputs
                 if trashOriginals {
                     for url in inputs where !outputs.contains(url) {
