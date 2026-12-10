@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import CoreText
+import NaturalLanguage
 
 enum DocumentEngine {
     /// Formats macOS's textutil can read.
@@ -203,11 +204,23 @@ enum MarkdownRenderer {
         }
         if inCode { out.append("<pre><code>\(escape(code.joined(separator: "\n")))</code></pre>") }
         flushParagraph(); closeList()
+        let lang = escape(detectLanguage(source))
         return """
-        <!DOCTYPE html><html><head><meta charset="utf-8"><title>\(escape(title))</title></head><body>
+        <!DOCTYPE html><html lang="\(lang)"><head><meta charset="utf-8"><title>\(escape(title))</title></head><body>
+        <main>
         \(out.joined(separator: "\n"))
+        </main>
         </body></html>
         """
+    }
+
+    static func detectLanguage(_ text: String) -> String {
+        guard let lang = NLLanguageRecognizer.dominantLanguage(for: String(text.prefix(2000))),
+              lang != .undetermined,
+              !lang.rawValue.isEmpty else {
+            return "en"
+        }
+        return lang.rawValue
     }
 
     /// Body-only markup that is also well-formed XML (for EPUB).
@@ -221,6 +234,7 @@ enum MarkdownRenderer {
         s.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
     static func inline(_ text: String) -> String {

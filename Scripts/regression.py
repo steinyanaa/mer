@@ -1323,13 +1323,18 @@ def _(t):
     class P(HTMLParser):
         def __init__(s):
             super().__init__()
-            s.tags, s.links, s.text, s.stack = [], [], {}, []
+            s.tags, s.links, s.imgs, s.text, s.stack, s.html_lang = [], [], [], {}, [], None
 
         def handle_starttag(s, tag, attrs):
+            d = dict(attrs)
             s.tags.append(tag)
             s.stack.append(tag)
-            if tag == "a":
-                s.links.append(dict(attrs).get("href"))
+            if tag == "html":
+                s.html_lang = d.get("lang")
+            elif tag == "a":
+                s.links.append(d.get("href"))
+            elif tag == "img":
+                s.imgs.append((d.get("alt"), d.get("src")))
 
         def handle_endtag(s, tag):
             if s.stack and s.stack[-1] == tag:
@@ -1340,14 +1345,27 @@ def _(t):
                 s.text.setdefault(s.stack[-1], []).append(d)
     p = P()
     p.feed(out.read_text())
+    expect(p.html_lang and p.html_lang != "und", f"missing/invalid html lang: {p.html_lang!r}")
+    expect("main" in p.tags, f"missing <main> landmark; saw {sorted(set(p.tags))}")
     expect(p.tags.count("li") == 6, f"expected 6 <li>, got {p.tags.count('li')}")
     expect(all(x in p.tags for x in ("h1", "h2", "h3", "ul", "ol", "strong", "em", "pre")), f"missing tags; saw {sorted(set(p.tags))}")
     expect("https://example.com/mer" in p.links, f"link lost: {p.links}")
     expect("Mer Test Document" in "".join(p.text.get("h1", [])), "h1 text wrong")
 
+    qmd = t.dir / "quotes.md"
+    W(qmd, '# Quotes\n\n![Chart "A"](https://example.com/chart.png) and [Mer "link"](https://example.com/search?q="mer").\n')
+    qout = t.ok("convert", qmd, "--to", "html")[0]
+    qp = P()
+    qp.feed(qout.read_text())
+    expect(qp.html_lang and qp.html_lang != "und", f"missing/invalid html lang in quotes.html: {qp.html_lang!r}")
+    expect("main" in qp.tags, "missing <main> landmark in quotes.html")
+    expect(('Chart "A"', "https://example.com/chart.png") in qp.imgs, f"img alt quotes broken: {qp.imgs}")
+    expect('https://example.com/search?q="mer"' in qp.links, f"link href quotes broken: {qp.links}")
+
 
 @check("doc.md>epub (valid container, XHTML, nav, content)")
 def _(t):
+    xml_lang = "{http://www.w3.org/XML/1998/namespace}lang"
     out = t.ok("convert", t.fx("notes.md"), "--to", "epub")[0]
     z = zip_of(out)
     first = z.infolist()[0]
@@ -1360,19 +1378,37 @@ def _(t):
     items = {e.get("id"): e for e in opf.iter() if local(e.tag) == "item"}
     expect(items, "empty manifest")
     expect(any(local(e.tag) == "title" and (e.text or "").strip() for e in opf.iter()), "dc:title missing")
-    expect(any("nav" in (e.get("properties") or "") for e in items.values()), "no nav document in manifest")
+    nav_items = [e for e in items.values() if "nav" in (e.get("properties") or "").split()]
+    expect(nav_items, "no nav document in manifest")
+    nav = xml_of(z, base + nav_items[0].get("href"))
+    expect(nav.get(xml_lang) and nav.get(xml_lang) != "und", f"nav.xhtml missing/invalid xml:lang: {nav.get(xml_lang)!r}")
+    expect(nav.get("lang") == nav.get(xml_lang), f"nav.xhtml lang {nav.get('lang')!r} != xml:lang {nav.get(xml_lang)!r}")
     spine = [e.get("idref") for e in opf.iter() if local(e.tag) == "itemref"]
     expect(spine and all(s in items for s in spine), "spine references unknown items")
-    body_text, hrefs, lis = "", [], 0
+    body_text, hrefs, lis, has_main = "", [], 0, False
     for iid in spine:
         x = xml_of(z, base + items[iid].get("href"))
+        expect(x.get(xml_lang) and x.get(xml_lang) != "und", f"chapter missing/invalid xml:lang: {x.get(xml_lang)!r}")
+        expect(x.get("lang") == x.get(xml_lang), f"chapter lang {x.get('lang')!r} != xml:lang {x.get(xml_lang)!r}")
+        has_main = has_main or any(local(e.tag) == "main" for e in x.iter())
         body_text += itertext_of(x)
         hrefs += [e.get("href") for e in x.iter() if local(e.tag) == "a"]
         lis += sum(1 for e in x.iter() if local(e.tag) == "li")
+    expect(has_main, "EPUB chapter missing <main> landmark")
     for needle in ("Mer Test Document", "Shopping List", "Bananas", "Second step"):
         expect(needle in body_text, f"EPUB text lacks {needle!r}")
     expect("https://example.com/mer" in hrefs, "hyperlink missing in EPUB")
     expect(lis == 6, f"{lis} list items in EPUB, expected 6")
+
+    qmd = t.dir / "quotes.md"
+    W(qmd, '# Quotes\n\n![Chart "A"](https://example.com/chart.png) and [Mer "link"](https://example.com/search?q="mer").\n')
+    qout = t.ok("convert", qmd, "--to", "epub")[0]
+    qz = zip_of(qout)
+    qchap = xml_of(qz, "OEBPS/chapter.xhtml")
+    qimgs = [(e.get("alt"), e.get("src")) for e in qchap.iter() if local(e.tag) == "img"]
+    qhrefs = [e.get("href") for e in qchap.iter() if local(e.tag) == "a"]
+    expect(('Chart "A"', "https://example.com/chart.png") in qimgs, f"EPUB img alt quotes broken: {qimgs}")
+    expect('https://example.com/search?q="mer"' in qhrefs, f"EPUB link href quotes broken: {qhrefs}")
 
 
 @check("doc.md>odt (OpenDocument zip)")

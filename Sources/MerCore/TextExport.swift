@@ -1,6 +1,5 @@
 import Foundation
 import AppKit
-import NaturalLanguage
 
 // MARK: - Rich text model
 
@@ -295,7 +294,7 @@ enum EPUBWriter {
         try fm.createDirectory(at: tmp.appendingPathComponent("META-INF"), withIntermediateDirectories: true)
         try fm.createDirectory(at: tmp.appendingPathComponent("OEBPS"), withIntermediateDirectories: true)
 
-        let lang = NLLanguageRecognizer.dominantLanguage(for: String(markdown.prefix(2000)))?.rawValue ?? "en"
+        let lang = MarkdownRenderer.escape(MarkdownRenderer.detectLanguage(markdown))
         let body = MarkdownRenderer.bodyXHTML(markdown)
         let esc = XLSX.xmlEscape(title)
         let xmlHead = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -306,12 +305,12 @@ enum EPUBWriter {
         <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
         """)
         try put("OEBPS/chapter.xhtml", xmlHead + """
-        <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="\(lang)"><head><meta charset="utf-8"/><title>\(esc)</title>
+        <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="\(lang)" lang="\(lang)"><head><meta charset="utf-8"/><title>\(esc)</title>
         <style>body{font-family:serif;line-height:1.6;margin:1.2em}h1,h2,h3{font-family:sans-serif}pre{white-space:pre-wrap}</style></head>
         <body>\n\(body)\n</body></html>
         """)
         try put("OEBPS/nav.xhtml", xmlHead + """
-        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><meta charset="utf-8"/><title>\(esc)</title></head>
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="\(lang)" lang="\(lang)"><head><meta charset="utf-8"/><title>\(esc)</title></head>
         <body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">\(esc)</a></li></ol></nav></body></html>
         """)
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
