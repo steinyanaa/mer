@@ -84,6 +84,24 @@ public struct RunContext: Sendable {
     }
 }
 
+public struct FileMetadata: Sendable, Hashable {
+    public let url: URL
+    public let fullExt: String
+    public let isDirectory: Bool
+
+    public init(url: URL, fullExt: String, isDirectory: Bool) {
+        self.url = url
+        self.fullExt = fullExt
+        self.isDirectory = isDirectory
+    }
+
+    public init(url: URL) {
+        self.url = url
+        self.fullExt = url.fullExt
+        self.isDirectory = url.isDirectory
+    }
+}
+
 public struct MerAction: Identifiable, Sendable {
     public let id: String
     public let kind: ActionKind
@@ -96,7 +114,7 @@ public struct MerAction: Identifiable, Sendable {
     /// Needs the whole selection in one call (merge, combine …).
     public let batch: Bool
     public let minFiles: Int
-    public let accepts: @Sendable (URL) -> Bool
+    public let accepts: @Sendable (FileMetadata) -> Bool
     public let work: @Sendable (_ inputs: [URL], _ ctx: RunContext) async throws -> [URL]
 
     public init(id: String,
@@ -109,7 +127,7 @@ public struct MerAction: Identifiable, Sendable {
                 params: [Param] = [],
                 batch: Bool = false,
                 minFiles: Int = 1,
-                accepts: @escaping @Sendable (URL) -> Bool,
+                accepts: @escaping @Sendable (FileMetadata) -> Bool,
                 work: @escaping @Sendable ([URL], RunContext) async throws -> [URL]) {
         self.id = id
         self.kind = kind

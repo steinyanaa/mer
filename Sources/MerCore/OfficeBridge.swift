@@ -36,7 +36,7 @@ enum OfficeBridge {
                 list.append(MerAction(
                     id: "iwork.\(app.name.lowercased()).\(ext)", kind: .convert, title: title,
                     subtitle: "via \(app.name)", category: app.category, symbol: nil, engine: app.name,
-                    accepts: { url in !url.isDirectory && app.inputs.contains(url.fullExt) && url.fullExt != ext },
+                    accepts: { meta in app.inputs.contains(meta.fullExt) && !meta.isDirectory && meta.fullExt != ext },
                     work: { inputs, ctx in
                         let out = OutputNamer.url(for: inputs[0], ext: ext, policy: ctx.policy)
                         try await export(app: app.bundleID, input: inputs[0], output: out, format: format)
@@ -48,7 +48,7 @@ enum OfficeBridge {
                     list.append(MerAction(
                         id: "iwork.keynote.\(ext)", kind: .convert, title: title, subtitle: "One image per slide, via Keynote",
                         category: .slides, symbol: nil, engine: "Keynote",
-                        accepts: { url in !url.isDirectory && app.inputs.contains(url.fullExt) },
+                        accepts: { meta in app.inputs.contains(meta.fullExt) && !meta.isDirectory },
                         work: { inputs, ctx in
                             let dir = OutputNamer.folder(for: inputs[0], policy: ctx.policy)
                             try await exportSlides(input: inputs[0], dir: dir, format: fmt)

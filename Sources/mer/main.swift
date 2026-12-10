@@ -105,7 +105,7 @@ case "convert", "run":
     } else {
         let n = name!.lowercased()
         // an exact id always wins, even when a native action with the same title hides it in the deduped list
-        let exact = registry.action(id: name!).flatMap { a in urls.count >= a.minFiles && urls.allSatisfy(a.accepts) ? a : nil }
+        let exact = registry.action(id: name!).flatMap { a in urls.count >= a.minFiles && urls.allSatisfy { a.accepts(FileMetadata(url: $0)) } ? a : nil }
         match = exact
             ?? candidates.first { $0.id.lowercased() == n || $0.title.lowercased() == n }
             ?? candidates.first { $0.title.lowercased().hasPrefix(n) || $0.id.lowercased().hasSuffix(n) }

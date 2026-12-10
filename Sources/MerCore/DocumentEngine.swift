@@ -28,10 +28,10 @@ enum DocumentEngine {
             list.append(MerAction(
                 id: "convert.document.\(t.ext)", kind: .convert, title: t.title, category: .document,
                 symbol: "doc.text", engine: t.ext == "pdf" ? "CoreText" : (t.ext == "md" || t.ext == "epub" ? "Built-in" : "textutil"),
-                accepts: { url in
-                    guard !url.isDirectory, allInputs.contains(url.fullExt), url.fullExt != t.ext else { return false }
-                    if url.fullExt == "htm" && t.ext == "html" { return false }
-                    if t.ext == "md" && markdownInputs.contains(url.fullExt) { return false }
+                accepts: { meta in
+                    guard allInputs.contains(meta.fullExt), !meta.isDirectory, meta.fullExt != t.ext else { return false }
+                    if meta.fullExt == "htm" && t.ext == "html" { return false }
+                    if t.ext == "md" && markdownInputs.contains(meta.fullExt) { return false }
                     return true
                 },
                 work: { inputs, ctx in

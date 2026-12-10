@@ -16,7 +16,7 @@ enum VideoEngine {
             MerAction(
                 id: id, kind: kind, title: title, subtitle: subtitle, category: .video, symbol: symbol,
                 engine: "AVFoundation",
-                accepts: { url in accepts(url) && (!sameExt || url.fullExt != ext || kind == .tool) },
+                accepts: { meta in accepts(meta) && (!sameExt || meta.fullExt != ext || kind == .tool) },
                 work: { inputs, ctx in
                     let out = OutputNamer.url(for: inputs[0], ext: ext, suffix: suffix, policy: ctx.policy)
                     try await AVHelper.export(asset: AVURLAsset(url: inputs[0]), preset: preset, fileType: type,
